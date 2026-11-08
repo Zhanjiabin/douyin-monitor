@@ -42,7 +42,7 @@
     const key=b.dataset.sortKey;state.direction=state.key===key?(state.direction==='asc'?'desc':'asc'):b.dataset.sortInitial;state.key=key;onChange();
   });}
   const picture=(src,cls='')=>src?`<img class="${cls}" src="${esc(src)}" alt="" loading="lazy">`:`<span class="image-fallback ${cls}">影</span>`;
-  const sources={discovery:'发现榜单',tikhub_app:'TikHub · 单作品统计',tikhub_app_batch:'TikHub · 批量统计',tikhub_app_v3:'TikHub · 作品详情',tikhub_xingtu:'星图统计',public_mix_metric:'合集统计',public:'主页作品',not_exposed:'主页作品',author_post:'主页作品',douk_detail:'视频详情',mcpro_python:'平台采集'};
+  const sources={discovery:'发现榜单',tikhub_app:'TikHub · 单作品统计',tikhub_app_batch:'TikHub · 批量统计',tikhub_app_v3:'TikHub · 作品详情',tikhub_xingtu:'星图统计',public_mix_metric:'合集统计',public:'主页作品',not_exposed:'主页作品',author_post:'主页作品',douk_detail:'视频详情',mcpro_python:'MediaCrawlerPro'};
   const roles={own:'自有',peer:'同行',unclassified:'未分组'};
   const statusNames={queued:'排队中',running:'进行中',completed:'已完成',partial:'部分完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
   const actionNames={account:'同步账号作品',video:'更新作品详情',playback:'更新作品数据',comments:'采集评论',download:'下载视频'};
@@ -114,7 +114,7 @@
     async function quote(){
       plan=null;const btn=body.querySelector('[data-confirm-action]');if(btn)btn.disabled=true;
       try{const signature=JSON.stringify(request),p=await api('/api/workbench/plan',request);if(version!==actionVersion||signature!==JSON.stringify(request))return;plan=p;
-        body.querySelector('[data-action-quote]').innerHTML=`<b>${p.units} ${request.action==='account'?'个账号':'条作品'} · 最多 ${p.calls} 次请求</b><span>${p.paid?'使用 TikHub 额度'+(p.single_video_queue?' · 逐条调用单作品接口，同时最多 '+p.concurrency+' 条':''):'本机解析并保存到素材库'}</span>${p.reason?`<span class="error-text">${esc(p.reason)}</span>`:''}`;
+        body.querySelector('[data-action-quote]').innerHTML=`<b>${p.units} ${request.action==='account'?'个账号':'条作品'}${p.paid?' · 最多 '+p.calls+' 次付费请求':''}</b><span>${p.paid?'使用 TikHub 额度'+(p.single_video_queue?' · 逐条调用单作品接口，同时最多 '+p.concurrency+' 条':''):p.provider==='MediaCrawlerPro'?'MediaCrawlerPro · 同步作品信息，不使用 TikHub 额度':'本机解析并保存到素材库'}</span>${p.reason?`<span class="error-text">${esc(p.reason)}</span>`:''}`;
         body.querySelector('[data-confirm-action]').disabled=!p.allowed;
       }catch(e){if(version===actionVersion){body.querySelector('[data-action-error]').textContent=e.message;}}
     }
@@ -122,7 +122,7 @@
       const snapshot=await api('/api/workbench/state');if(version!==actionVersion)return;
       const ids=new Set(request.video_ids||[]),works=snapshot.videos.filter(v=>ids.has(v.aweme_id));
       const account=snapshot.accounts.find(a=>a.sec_uid===request.account);
-      body.innerHTML=`${works.length?`<div class="action-work-list">${works.map(v=>`<div>${picture(v.cover_path)}<span>${esc(v.title)}<small>${esc(v.account_name)}</small></span></div>`).join('')}</div>`:account?`<p class="action-account">${esc(account.nickname||account.note)}</p>`:''}${['comments','account'].includes(request.action)?'<label class="action-pages">最多采集页数<select data-action-pages><option value="1">1 页 · 每页 20 条</option><option value="2">2 页</option><option value="3">3 页</option><option value="5">5 页</option></select></label>':''}<div class="action-quote" data-action-quote>正在预览</div><div class="action-progress" data-action-progress role="status"></div><p class="error-text" data-action-error role="alert"></p><div class="product-dialog-actions"><button class="btn" data-stop-action hidden>停止后续请求</button><button class="btn" data-dismiss-action>取消</button><button class="btn primary" data-confirm-action disabled>${request.action==='download'?'确认下载':request.action==='playback'?'确认更新':'确认采集'}</button></div>`;
+      body.innerHTML=`${works.length?`<div class="action-work-list">${works.map(v=>`<div>${picture(v.cover_path)}<span>${esc(v.title)}<small>${esc(v.account_name)}</small></span></div>`).join('')}</div>`:account?`<p class="action-account">${esc(account.nickname||account.note)}</p>`:''}${['comments','account'].includes(request.action)?'<label class="action-pages">最多采集页数<select data-action-pages><option value="1">1 页 · 最新一页</option><option value="2">2 页</option><option value="3">3 页</option><option value="5">5 页</option></select></label>':''}<div class="action-quote" data-action-quote>正在预览</div><div class="action-progress" data-action-progress role="status"></div><p class="error-text" data-action-error role="alert"></p><div class="product-dialog-actions"><button class="btn" data-stop-action hidden>停止后续请求</button><button class="btn" data-dismiss-action>取消</button><button class="btn primary" data-confirm-action disabled>${request.action==='download'?'确认下载':request.action==='playback'?'确认更新':'确认采集'}</button></div>`;
       body.querySelector('[data-dismiss-action]').onclick=()=>d.close();
       body.querySelector('[data-stop-action]').onclick=async e=>{e.currentTarget.disabled=true;try{await api('/api/douk/cancel',{id:jobId});e.currentTarget.hidden=true;}catch(error){body.querySelector('[data-action-error]').textContent=error.message;e.currentTarget.disabled=false;}};
       const pages=body.querySelector('[data-action-pages]');if(pages)pages.onchange=()=>{request.pages=Number(pages.value);quote();};

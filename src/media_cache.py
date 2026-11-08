@@ -26,6 +26,14 @@ def cached_image(url):
 
 
 def cache_image(url):
+    if isinstance(url, (list, tuple)):
+        # Providers put HEIC first and browser-compatible JPEG second. Reuse
+        # any cached variant before trying the bounded list of alternatives.
+        candidates=list(dict.fromkeys(v for v in url if isinstance(v,str)))[:6]
+        for candidate in candidates:
+            if saved:=cached_image(candidate):
+                return saved
+        return next((saved for candidate in candidates if (saved:=cache_image(candidate))),None)
     if not url:
         return None
     parsed = urlparse(url)
@@ -59,6 +67,6 @@ def cache_image(url):
 
 
 def cache_images(urls):
-    unique = list(dict.fromkeys(u for u in urls if u))
+    unique = list(dict.fromkeys(tuple(u) if isinstance(u,list) else u for u in urls if u))
     with ThreadPoolExecutor(max_workers=4) as pool:
         return dict(zip(unique, pool.map(cache_image, unique)))

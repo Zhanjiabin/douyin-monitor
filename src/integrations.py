@@ -401,7 +401,7 @@ def crawl(request, job_id):
             raise ValueError("断点 ID 无效")
         args += ["--enable_checkpoint", "--checkpoint_id", str(resume)]
     else:
-        args += ["--no-enable_checkpoint" if request.get('discovery') else "--enable_checkpoint"]
+        args += ["--no-enable_checkpoint" if request.get('discovery') or request.get('monitor_metadata') else "--enable_checkpoint"]
     start("mcpro-sign"); start("mcpro-cookie")
     if platform == "dy":
         sync_douyin()
@@ -410,6 +410,8 @@ def crawl(request, job_id):
     native_request={"arguments": args, "interval": 2}
     if request.get('discovery'):
         native_request.update(discovery=request['discovery'],capture_path=str(folder/'discovery-native.json'))
+    if request.get('monitor_metadata'):
+        native_request.update(monitor_metadata=request['monitor_metadata'],monitor_capture_path=str(folder/'monitor-native.json'))
     write(native, native_request)
     env = {**os.environ, "DB_TYPE": "sqlite", "SQLITE_DB_PATH": str(RUNTIME / "crawler.db"),
            "SAVE_DATA_OPTION": "db", "ACCOUNT_POOL_SAVE_TYPE": "cookie_bridge",
@@ -461,6 +463,14 @@ def crawl(request, job_id):
                 pass
     # Some upstream crawlers catch errors and exit 0 with no rows. Report that explicitly.
     ok = code == 0 and summary.get("status") == "completed" and bool(rows or imported["comments"])
+    if request.get('monitor_metadata'):
+        import native_monitor
+        capture=douk.read(folder/'monitor-native.json',{})
+        result=native_monitor.finish(capture,request['monitor_metadata'],job_id)
+        if summary.get('error'):result['errors'].append({'error':str(summary['error'])[:300]})
+        if not result['data'] and not result['errors']:
+            result['errors'].append({'error':'Pro 未取得作品，请检查普通抖音登录或账号可见范围；未切换付费接口'})
+        return {**result,'ok':bool(result['data']),'message':f"Pro 已同步 {len(result['data'])} 条作品；未调用 TikHub" if result['data'] else 'Pro 未取得作品，未调用 TikHub'}
     return {"ok": ok, **imported,
             "checkpoint_id": operation_id if managed else resume,
             "errors": [{"error": str(summary["error"])[:300]}] if summary.get("error") else [],

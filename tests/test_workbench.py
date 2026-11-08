@@ -48,11 +48,11 @@ class WorkbenchTests(unittest.TestCase):
         self.configured()
         with patch.object(tikhub.requests, "request") as transport:
             for action in ("video", "playback", "comments"):
-                p = workbench.prepare({"action": action, "input": self.aid})
+                p = workbench.prepare({"action": action, "input": self.aid, "provider":"tikhub"})
                 self.assertTrue(p["allowed"])
                 self.assertEqual(p["calls"], 1)
                 self.assertTrue(p["request"]["import_results"])
-            p = workbench.plan({"action": "account", "account": self.uid})
+            p = workbench.plan({"action": "account", "account": self.uid, "provider":"tikhub"})
             self.assertEqual((p["units"], p["calls"]), (1, 1))
             self.assertNotIn("request", p)
             self.assertNotIn("private-workbench-test-key", json.dumps(p))

@@ -5,7 +5,7 @@
   const fmt = n => n == null ? '—' : n >= 1e8 ? (n/1e8).toFixed(2)+'亿' : n >= 1e4 ? (n/1e4).toFixed(1)+'万' : Number(n).toLocaleString('zh-CN');
   const date = n => n ? new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(n*1000)) : '—';
   const size = n => n >= 1024**3 ? (n/1024**3).toFixed(1)+' GB' : n >= 1024**2 ? (n/1024**2).toFixed(1)+' MB' : Math.ceil(n/1024)+' KB';
-  const sources = {tikhub_app:'TikHub 单视频统计',tikhub_app_batch:'TikHub 批量统计',tikhub_app_v3:'TikHub 作品详情',tikhub_xingtu:'星图统计',douk_detail:'视频详情',mcpro_python:'平台采集',author_post:'主页作品',public_mix_metric:'合集统计'};
+  const sources = {tikhub_app:'TikHub 单视频统计',tikhub_app_batch:'TikHub 批量统计',tikhub_app_v3:'TikHub 作品详情',tikhub_xingtu:'星图统计',douk_detail:'视频详情',mcpro_python:'MediaCrawlerPro',author_post:'主页作品',public_mix_metric:'合集统计'};
   const labels = {queued:'排队中',running:'进行中',completed:'完成',partial:'部分完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
   const view = location.pathname.slice(1), args = new URLSearchParams(location.search);
   const state = {data:null, video:args.get('video'), detail:null, tab:'caption', limit:40, requestVersion:0, plan:null, jobs:[], selected:null, assets:[], submitting:false,
@@ -80,18 +80,43 @@
     if(state.tab==='history')Guanchao.historyTable($('#researchPane [data-metric-history]'),d.history);
     if(state.tab==='comparison')GuanchaoAudience.comparison($('#researchPane'),d.comparison);
   }
-  function collectValues() { return {action:$('#collectAction').value,account:$('#collectAccount').value,input:$('#collectInput').value,pages:Number($('#collectPages').value),missing_only:$('#missingOnly').checked,playback_method:$('#playbackMethod').value}; }
-  function invalidate() { state.plan=null; $('#startCollect').disabled=true; $('#confirmCollect').checked=false; $('#collectPreview').textContent='先预览本次请求'; $('#collectError').textContent=''; }
+  function collectValues() { return {action:$('#collectAction').value,provider:$('#collectProvider').value,account:$('#collectAccount').value,input:$('#collectInput').value,pages:Number($('#collectPages').value),missing_only:$('#missingOnly').checked,playback_method:$('#playbackMethod').value}; }
+  let collectRevision=0;
+  function collectButtons(){
+    const busy=state.previewing||state.submitting;
+    $('#previewCollect').disabled=!!busy;$('#startCollect').disabled=!!busy;
+    $('#startCollect').textContent=state.submitting?'正在提交…':state.previewing?'正在检查…':state.plan?.allowed&&state.plan.paid?'确认并开始':state.plan&&!state.plan.allowed?'重新检查':'开始采集';
+  }
+  function invalidate() {
+    collectRevision++;state.plan=null;
+    const v=collectValues(),native=['account','video'].includes(v.action)&&v.provider==='mcpro';
+    $('#collectPreview').textContent=native?'MediaCrawlerPro · 不使用 TikHub 额度':v.action==='download'?'本机解析 · 不使用 TikHub 额度':'使用 TikHub · 开始前确认请求数量';
+    $('#collectError').textContent='';collectButtons();
+  }
   function toggleAction() {
     const action=$('#collectAction').value;
     $('#accountField').hidden=!['account','playback'].includes(action);
+    $('#providerField').hidden=!['account','video'].includes(action);
     $('#inputField').hidden=action==='account';
     $('#pagesField').hidden=!['account','comments'].includes(action);
     $('#missingField').hidden=action!=='playback';
     $('#playbackMethodField').hidden=action!=='playback';
-    $('#confirmCollectLabel').textContent=action==='download'?'确认下载所选作品':'确认本次请求及接口所需额度';
-    $('#collectionHint').textContent=({account:'每页 20 条，优先同步最新作品。',playback:'默认每条作品使用单作品统计接口。留空则按所选账号处理。',video:'采集发布文案、封面、发布时间与互动数据。',comments:'每页最多 20 条。仅在返回新游标时继续翻页。',download:'使用本机解析服务，视频保存到素材库。'})[action];
+    const native=$('#collectProvider').value==='mcpro';
+    $('#collectionHint').textContent=({account:native?'同步最新作品、封面与发布时间；Pro 失败时不会切换付费接口。':'付费备用来源，每页最多 20 条。',playback:'逐条调用单作品统计接口。留空则按所选账号补采缺失播放。',video:native?'使用 Pro 采集文案、封面、发布时间与互动数据。':'使用 TikHub 付费采集作品详情。',comments:'每页最多 20 条。仅在返回新游标时继续翻页。',download:'使用本机解析服务，视频保存到素材库。'})[action];
     invalidate();
+  }
+  async function previewCollection(){
+    const values=collectValues(),signature=JSON.stringify(values),revision=++collectRevision;
+    state.previewing=true;state.plan=null;$('#collectError').textContent='';collectButtons();
+    try{
+      const p=await api('/api/workbench/plan',values);
+      if(revision!==collectRevision||signature!==JSON.stringify(collectValues()))return null;
+      state.plan={...p,signature};
+      const units=`${p.units} ${values.action==='account'?'个账号':'条作品'}`;
+      $('#collectPreview').innerHTML=`<b>${units}${p.paid?' · 最多 '+p.calls+' 次付费请求':''}</b><br>${p.paid?'TikHub'+(p.single_video_queue?' · 逐条调用单作品接口':''):p.provider==='MediaCrawlerPro'?'MediaCrawlerPro · 不使用 TikHub 额度':'本机解析 · 不使用 TikHub 额度'}${p.reason?'<br><span class="error-text">'+esc(p.reason)+'</span>':''}`;
+      return state.plan;
+    }catch(error){if(revision===collectRevision)$('#collectError').textContent=error.message;return null;}
+    finally{state.previewing=false;collectButtons();}
   }
   function renderJobs() {
     const f=state.taskFilter,rows=state.jobs.filter(j=>(!f.q||(j.title||'').toLowerCase().includes(f.q))&&(!f.status||j.status===f.status));
@@ -193,10 +218,24 @@
       if(e.target.closest('#copyCaption')){await navigator.clipboard.writeText(state.detail.description);toast('文案已复制');}
     } catch(error){toast(error.message);}
   });
-  $('#collectAction').onchange=toggleAction; $('#collectForm').addEventListener('input',e=>{if(e.target.id!=='confirmCollect')invalidate();});
-  $('#confirmCollect').onchange=()=>{$('#startCollect').disabled=!state.plan?.allowed||!$('#confirmCollect').checked||state.submitting;};
-  $('#previewCollect').onclick=async()=>{try{invalidate();const values=collectValues(),signature=JSON.stringify(values);const plan=await api('/api/workbench/plan',values);if(signature!==JSON.stringify(collectValues()))return;state.plan={...plan,signature};$('#collectPreview').innerHTML=`<b>最多 ${plan.calls} 次请求</b><br>${plan.units} ${values.action==='account'?'个账号':'条作品'}${plan.paid?' · 使用 TikHub 额度':' · 本机解析'}${plan.reason?'<br>'+esc(plan.reason):''}`;}catch(e){$('#collectError').textContent=e.message;}};
-  $('#collectForm').onsubmit=async e=>{e.preventDefault();if(!state.plan?.allowed||!$('#confirmCollect').checked||state.submitting)return;try{const values=collectValues();if(JSON.stringify(values)!==state.plan.signature)throw Error('参数已变化，请重新预览');state.submitting=true;$('#startCollect').disabled=true;const j=await api('/api/workbench/submit',{...values,fingerprint:state.plan.fingerprint,confirmed:true});invalidate();await load();await openJob(j.id);collectPane('tasks');toast('任务已加入队列');}catch(error){$('#collectError').textContent=error.message;}finally{state.submitting=false;}};
+  $('#collectAction').onchange=toggleAction;$('#collectProvider').onchange=toggleAction;
+  $('#collectForm').addEventListener('input',invalidate);$('#collectForm').addEventListener('change',invalidate);
+  $('#previewCollect').onclick=()=>{if(!state.previewing&&!state.submitting)previewCollection();};
+  $('#collectForm').onsubmit=async e=>{
+    e.preventDefault();if(state.previewing||state.submitting)return;
+    let plan=state.plan;
+    if(!plan?.allowed||plan.signature!==JSON.stringify(collectValues())){
+      plan=await previewCollection();
+      // Paid work always needs a second click after the quote is visible.
+      if(!plan?.allowed||plan.paid)return;
+    }
+    const values=collectValues();if(plan.signature!==JSON.stringify(values))return;
+    state.submitting=true;collectButtons();
+    const fields=[...$('#collectForm').querySelectorAll('input,select,textarea')].map(el=>[el,el.disabled]);fields.forEach(([el])=>el.disabled=true);
+    try{const j=await api('/api/workbench/submit',{...values,fingerprint:plan.fingerprint,confirmed:true});invalidate();await load();await openJob(j.id);collectPane('tasks');toast('任务已加入队列');}
+    catch(error){$('#collectError').textContent=error.message;}
+    finally{state.submitting=false;fields.forEach(([el,disabled])=>el.disabled=disabled);collectButtons();}
+  };
   $('#connectionForm').addEventListener('input',()=>connectionDirty=true);
   $('#connectionForm').onsubmit=async e=>{e.preventDefault();if(connectionSaving)return;const button=e.submitter;connectionSaving=true;button.disabled=true;try{await api('/api/playback/settings',{api_key:$('#connectionKey').value,max_calls_per_job:$('#connectionMax').value,daily_call_limit:$('#connectionDaily').value,allow_batch_statistics:$('#allowBatchStats').checked});$('#connectionKey').value='';connectionDirty=false;$('#connectionError').textContent='';await load();toast('连接已保存');window.dispatchEvent(new Event('playback-settings-changed'));}catch(error){$('#connectionError').textContent=error.message;}finally{connectionSaving=false;button.disabled=false;}};
   $('#reloadPage').onclick=async()=>{try{servicesLoaded=false;await load();if(view==='settings')dispatchEvent(new Event('settings-reload-requested'));}catch(e){toast(e.message);}};

@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright, expect
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
-import app,auth,corpus,douk,intelligence,playback,store
+import app,auth,corpus,douk,intelligence,integrations,playback,store
 
 OUT=ROOT/'output/collect-ui-check';OUT.mkdir(parents=True,exist_ok=True)
 AID='7703151458754472787'
@@ -38,6 +38,7 @@ with tempfile.TemporaryDirectory(prefix='collect-ui-') as folder,patch.object(au
     store.init_db();douk.init_tables();corpus.init()
     uid='MS4wLjABAAAA_COLLECT_TEST';intelligence.add_account(uid,'测试账号','own')
     intelligence.save_account_posts(uid,'测试账号',[{'aweme_id':AID,'title':'咖啡店的AI短片','create_time':int(datetime.now().timestamp())}])
+    playback.save_settings({'api_key':'collect-ui-test-key'})
 
     def job(jid,title,status,records,endpoint='tikhub_api',errors=None,progress=None):
         directory=douk.metadata(jid).parent;directory.mkdir(parents=True,exist_ok=True)
@@ -98,6 +99,32 @@ with tempfile.TemporaryDirectory(prefix='collect-ui-') as folder,patch.object(au
             page.locator('#jobsPagination [data-pager-jump]').fill('2');page.locator('#jobsPagination [data-pager-go]').click()
             assert page.locator('.collection-job').count()==6
             report['checks'].append('筛选确认、重置重新搜索、任务翻页和手机表单草稿均正常')
+            page.goto(base+'/collect');page.wait_for_selector('#jobRecordRows tr')
+            submitted=[]
+            def enqueue(request):
+                submitted.append(request)
+                jid=f'{100+len(submitted):016x}'
+                job(jid,request['title'],'completed',[],endpoint=request['endpoint'])
+                return douk.read(douk.metadata(jid))
+            with patch.object(integrations,'python',return_value=Path(sys.executable)),patch.object(douk,'settings',return_value={'cookie':'fixture-cookie'}),patch.object(douk,'submit',side_effect=enqueue):
+                expect(page.locator('#startCollect')).to_be_enabled()
+                expect(page.locator('#collectProvider')).to_have_value('mcpro')
+                page.click('#startCollect');page.wait_for_function('document.querySelector("#toast").textContent==="任务已加入队列"')
+                assert len(submitted)==1 and submitted[-1]['endpoint']=='mcpro' and 'allow_charges' not in submitted[-1]
+                page.select_option('#collectProvider','tikhub')
+                page.click('#startCollect');expect(page.locator('#startCollect')).to_have_text('确认并开始')
+                assert len(submitted)==1
+                expect(page.locator('#collectPreview')).to_contain_text('付费请求')
+                page.fill('#collectPages','2');expect(page.locator('#startCollect')).to_have_text('开始采集')
+                page.click('#previewCollect');expect(page.locator('#startCollect')).to_have_text('确认并开始');assert len(submitted)==1
+                page.click('#startCollect');expect(page.locator('#startCollect')).to_have_text('开始采集')
+                assert len(submitted)==2 and submitted[-1]['endpoint']=='tikhub_api' and submitted[-1]['allow_charges'] is True
+                page.select_option('#collectProvider','mcpro')
+                with patch.object(douk,'settings',return_value={}):
+                    page.click('#startCollect');expect(page.locator('#startCollect')).to_have_text('重新检查')
+                    expect(page.locator('#collectPreview')).to_contain_text('登录');assert len(submitted)==2
+                page.click('#startCollect');expect(page.locator('#startCollect')).to_have_text('开始采集');assert len(submitted)==3
+            report['checks'].append('Pro默认免费且一键开始；TikHub先显示报价再确认，编辑参数后重新确认；缺少登录可就地重试，无付费降级')
             assert not report['errors'],report['errors'];transport.assert_not_called();browser.close()
     finally:
         server.shutdown();server.server_close()

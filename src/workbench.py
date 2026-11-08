@@ -33,6 +33,12 @@ def prepare(data):
     action = data.get("action", "account")
     if action not in {"account", "video", "playback", "comments", "download"}:
         raise ValueError("请选择同步账号、作品详情、播放统计、评论或视频下载")
+    if action in {'account','video'}:
+        provider=data.get('provider','mcpro')
+        if provider not in {'mcpro','tikhub'}:raise ValueError('请选择 Pro 或 TikHub 备用来源')
+        if provider=='mcpro':
+            import native_monitor
+            return native_monitor.prepare(data)
     videos = insights.dashboard(90, include_archived=True)["videos"]
     account = str(data.get("account") or "")
     raw = str(data.get("input") or "").strip()

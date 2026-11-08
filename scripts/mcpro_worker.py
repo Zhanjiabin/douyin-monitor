@@ -111,6 +111,9 @@ elif kind == "crawl":
     import db
     if config.PLATFORM == 'dy' or '--platform' in request['arguments']:
         from media_platform.douyin.client import DouYinApiClient
+        if request.get('monitor_metadata'):
+            from native_monitor_hook import install as monitor_install
+            monitor_install(DouYinApiClient,request['monitor_metadata'],request['monitor_capture_path'])
         if request.get('discovery'):
             from native_discovery_hook import install
             from media_platform.douyin.field import SearchSortType,PublishTimeType,SearchChannelType

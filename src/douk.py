@@ -130,16 +130,22 @@ def normalize(row, platform="douyin"):
         author = {}
     stats = row.get("statistics") or row.get("stats") or {}
     video = row.get("video") or {}
-    cover = video.get("cover") or {}
-    cover = (cover.get("url_list") or [""])[0] if isinstance(cover, dict) else cover
+    if not isinstance(video,dict):video={}
+    if not isinstance(stats,dict):stats={}
+    def candidates(*values):
+        urls=[]
+        for value in values:
+            raw=value.get('url_list',[]) if isinstance(value,dict) else [value] if isinstance(value,str) else []
+            if isinstance(raw,list):urls.extend(u for u in raw if isinstance(u,str) and u.startswith('https://'))
+        return list(dict.fromkeys(urls))[:6]
+    covers=candidates(video.get('cover'),video.get('origin_cover'),row.get('cover_url'))
     mix = row.get("mix_info") or {}
     names = {"play_count": "playCount", "digg_count": "diggCount", "comment_count": "commentCount", "share_count": "shareCount", "collect_count": "collectCount"}
-    avatar = author.get("avatar_thumb") or author.get("avatar_medium") or {}
-    avatar = (avatar.get("url_list") or [""])[0] if isinstance(avatar, dict) else ""
+    avatars=candidates(author.get('avatar_thumb'),author.get('avatar_medium'),author.get('avatar_larger'))
     return {"aweme_id": aid, "platform": platform, "title": row.get("desc") or "",
-            "avatar_url": avatar,
+            "avatar_url": next(iter(avatars),'').strip(), "avatar_urls":avatars,
             "sec_uid": author.get("sec_uid") or author.get("secUid") or "",
-            "author_name": author.get("nickname") or "", "cover_url": cover,
+            "author_name": author.get("nickname") or "", "cover_url":next(iter(covers),''), "cover_urls":covers,
             "create_time": integer(row.get("create_time", row.get("createTime"))),
             "mix_id": mix.get("mix_id"), "mix_name": mix.get("mix_name"),
             **{k: integer(stats.get(k, stats.get(v)), k == "play_count") for k, v in names.items()}}
@@ -167,10 +173,10 @@ def import_rows(rows, platform="douyin", known_only=False, source="douk_detail",
             continue
         intelligence.upsert_account_identity(uid, item["author_name"])
         if not known or not known[0].get("cover_path"):
-            thumbnails.append(("cover", aid, item.get("cover_url")))
+            thumbnails.append(("cover", aid, tuple(item.get("cover_urls") or [item.get("cover_url")])))
         account = store.q("SELECT avatar_path FROM tracked_accounts WHERE sec_uid=?", (uid,))
         if account and not account[0].get("avatar_path"):
-            thumbnails.append(("avatar", uid, item.get("avatar_url")))
+            thumbnails.append(("avatar", uid, tuple(item.get("avatar_urls") or [item.get("avatar_url")])))
         now, day = store.now_str(), store.today_str()
         store.x("""INSERT INTO tracked_account_videos(aweme_id,sec_uid,title,create_time,mix_id,mix_name,first_seen,last_seen,metric_status)
             VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(aweme_id) DO UPDATE SET
@@ -190,7 +196,7 @@ def import_rows(rows, platform="douyin", known_only=False, source="douk_detail",
             (aid, day, now, *metrics, source))
         metric_history.record(item,source=source,observed_at=observed_at,event_key=event_key)
         status = "available" if item["play_count"] else "not_exposed"
-        source_name = "TikHub App V3" if source == "tikhub_app_v3" else "DouK" if source == "douk_detail" else "多平台解析"
+        source_name = "TikHub App V3" if source == "tikhub_app_v3" else "DouK" if source == "douk_detail" else "MediaCrawlerPro" if source == "mcpro_python" else "多平台解析"
         message = source_name+" 接口返回有效播放量" if item["play_count"] else source_name+" 已取得作品数据，但播放量为 0 或缺失；不作为真实零播放入库"
         store.x("INSERT OR REPLACE INTO external_playback_checks VALUES(?,?,?,?)", (aid, status, message, now))
         import corpus
