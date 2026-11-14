@@ -272,6 +272,11 @@ class MonitorScheduler(threading.Thread):
             except Exception:
                 self.log("播放定时监控本轮检查失败；未自动提交请求")
             try:
+                import account_sync
+                account_sync.tick()
+            except Exception:
+                self.log("每日新作品同步检查失败；未调用付费接口")
+            try:
                 import discovery
                 discovery.tick()
                 import discovery_hub

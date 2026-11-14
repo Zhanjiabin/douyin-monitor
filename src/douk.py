@@ -427,6 +427,9 @@ def consume():
                         lambda: read(metadata(jid), {}).get("status") == "cancelled")
                     atomic(folder / "result.json", result)
                 elif request["endpoint"] == "mcpro":
+                    import account_sync
+                    if not account_sync.job_allowed(request):
+                        raise ValueError('新作品同步计划已关闭、变更或账号已停用，本轮已停止')
                     import integrations
                     result = integrations.execute(request, jid)
                     atomic(folder / "result.json", result)

@@ -7,6 +7,7 @@ import douk
 import integrations
 import intelligence
 import playback
+import store
 
 
 def prepare(data):
@@ -48,9 +49,15 @@ def finish(capture, options, job_id):
         if not item or not item['sec_uid'] or expected_users and item['sec_uid'] not in expected_users or expected_videos and item['aweme_id'] not in expected_videos:
             errors.append({'error':'返回的账号或作品超出本次范围，未导入'});continue
         rows.append(raw)
+    aids=[douk.normalize(row)['aweme_id'] for row in rows]
+    known={r['aweme_id'] for r in store.q('SELECT aweme_id FROM tracked_account_videos WHERE aweme_id IN ('+','.join('?' for _ in aids)+')',aids)} if aids else set()
     result=douk.import_rows(rows,source='mcpro_python',event_key='native-monitor:'+job_id)
     # Original display identities come from the captured native responses, never
     # the anonymized content-library projection or a nickname match.
     data=[{**douk.normalize(row),'source':'mcpro_python'} for row in rows]
-    return {'data':data,'imported':result,'errors':errors,'paid':False,'provider':'MediaCrawlerPro',
+    if expected_users:
+        for uid in {item['sec_uid'] for item in data}:
+            store.x('UPDATE tracked_accounts SET last_scan_at=?,last_error=NULL,scan_pages=? WHERE sec_uid=?',
+                    (store.now_str(),capture.get('pages',{}).get(uid,0),uid))
+    return {'data':data,'imported':result,'errors':errors,'new_works':len(set(aids)-known),'paid':False,'provider':'MediaCrawlerPro',
             'native_pages':sum(capture.get('pages',{}).values())}

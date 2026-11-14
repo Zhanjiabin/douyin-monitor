@@ -224,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._redirect("/login?next=" + quote(auth.safe_next(self.path), safe=""))
             if path in ("/home", "/collect", "/research", "/assets", "/settings"):
                 return self._file("workbench.html")
-            if path in ("/workbench.js", "/workbench.css", "/monitoring-settings.js", "/screen-refresh.js", "/product.js", "/product.css"):
+            if path in ("/workbench.js", "/workbench.css", "/monitoring-settings.js", "/account-sync-settings.js", "/screen-refresh.js", "/product.js", "/product.css"):
                 return self._file(path[1:])
             if path == "/analytics":
                 return self._file("analytics.html")
@@ -308,6 +308,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(workbench.state())
             if path == "/api/monitoring/status":
                 return self._json(monitoring.status())
+            if path == "/api/account-sync/status":
+                import account_sync
+                return self._json(account_sync.status())
             if path == "/api/workbench/jobs":
                 return self._json({"items": douk.jobs()})
             if path == "/api/workbench/research":
@@ -524,7 +527,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(exc)}, 401)
         except Exception:
             return self._json({"error": "登录服务暂不可用"}, 503)
-        if not auth_on and path.startswith(("/api/douk/", "/api/playback/", "/api/integrations/", "/api/tikhub/", "/api/workbench/", "/api/monitoring/", "/api/discovery/")):
+        if not auth_on and path.startswith(("/api/douk/", "/api/playback/", "/api/integrations/", "/api/tikhub/", "/api/workbench/", "/api/monitoring/", "/api/account-sync/", "/api/discovery/")):
             origin = self.headers.get("Origin")
             if origin and origin != "http://" + self.headers.get("Host", ""):
                 return self._json({"error": "只接受本机页面发起的操作"}, 403)
@@ -566,6 +569,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(monitoring.save(data))
             if path == "/api/monitoring/preview":
                 return self._json(monitoring.preview(monitoring.validate(data)))
+            if path == "/api/account-sync/settings":
+                import account_sync
+                return self._json(account_sync.save(data))
+            if path == "/api/account-sync/run":
+                import account_sync
+                return self._json(account_sync.run_now(),202)
             if path == "/api/workbench/refresh-plan":
                 return self._json(workbench.plan({**data, "action": "playback"}))
             if path == "/api/workbench/refresh":
@@ -745,6 +754,8 @@ def serve(port=None, open_browser=True):
 
     douk.recover()
     monitoring.recover()
+    import account_sync
+    account_sync.recover()
 
     SCHED = Scheduler(trigger=start_run_async, log=STATE.log)
     SCHED.start()

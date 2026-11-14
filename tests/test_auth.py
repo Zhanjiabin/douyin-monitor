@@ -59,11 +59,13 @@ class AuthTests(unittest.TestCase):
             response=self.client.get(self.base+path,allow_redirects=False)
             self.assertEqual(response.status_code,302,path)
             self.assertTrue(response.headers['Location'].startswith('/login?next='))
-        for path in ['/api/workbench/state','/api/playback/settings','/api/tikhub/catalog','/api/integrations/asset?source=downloads&path=video.mp4','/api/discovery/catalog','/api/discovery/cache?query=%7B%7D','/api/discovery/export?query=%7B%7D']:
+        for path in ['/api/account-sync/status','/api/workbench/state','/api/playback/settings','/api/tikhub/catalog','/api/integrations/asset?source=downloads&path=video.mp4','/api/discovery/catalog','/api/discovery/cache?query=%7B%7D','/api/discovery/export?query=%7B%7D']:
             self.assertEqual(self.client.get(self.base+path).status_code,401,path)
         self.assertEqual(self.client.post(self.base+'/api/intel/account-settings',json={}).status_code,401)
         for endpoint in ['plan','submit','rules','watches','settings']:
             self.assertEqual(self.client.post(self.base+'/api/discovery/'+endpoint,json={}).status_code,401)
+        for endpoint in ['settings','run']:
+            self.assertEqual(self.client.post(self.base+'/api/account-sync/'+endpoint,json={}).status_code,401)
         self.state_mock.assert_not_called()
 
     def test_login_cookie_persists_and_logout_invalidates_it(self):
@@ -116,6 +118,17 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.login(next='https://outside.example').json()['next'],'/home')
         self.file.unlink()
         with self.assertRaises(RuntimeError):auth.enabled()
+
+    def test_account_sync_http_routes_are_authenticated_and_use_native_controller(self):
+        import account_sync
+        self.login()
+        fixture={'config':{'enabled':True,'at_time':'09:00','pages':3},'paid':False,'provider':'MediaCrawlerPro','history':[]}
+        with patch.object(account_sync,'status',return_value=fixture),patch.object(account_sync,'save',return_value=fixture) as save,patch.object(account_sync,'run_now',return_value=fixture) as run:
+            response=self.client.get(self.base+'/api/account-sync/status');self.assertEqual(response.status_code,200);self.assertFalse(response.json()['paid'])
+            response=self.client.post(self.base+'/api/account-sync/settings',json=fixture['config']);self.assertEqual(response.status_code,200);save.assert_called_once_with(fixture['config'])
+            self.assertEqual(self.client.post(self.base+'/api/account-sync/run',json={},headers={'Origin':'https://outside.example'}).status_code,403);run.assert_not_called()
+            self.assertEqual(self.client.post(self.base+'/api/account-sync/run',json={}).status_code,202);run.assert_called_once_with()
+        asset=self.client.get(self.base+'/account-sync-settings.js');self.assertEqual(asset.status_code,200);self.assertEqual(asset.headers['Cache-Control'],'no-store')
 
 
 if __name__ == '__main__':

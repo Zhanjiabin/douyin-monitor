@@ -232,3 +232,7 @@ body[data-page=collect] #jobRecordErrors{flex-shrink:0;max-height:75px;overflow:
  body[data-page=collect] #jobRecordTable td:first-child{min-width:140px}
  body[data-page=collect] .task-column>.panel>.panel-head{padding:10px 12px}
 }
+
+/* New-work discovery is separate from paid metric refresh, within the fixed settings frame. */
+.account-sync-form{padding:16px 20px}.account-sync-form .monitor-enable{padding-bottom:12px;margin-bottom:14px}.account-sync-row{display:flex;gap:14px;align-items:end;flex-wrap:wrap}.account-sync-row>label{display:grid;gap:7px;min-width:150px;font-size:12px;color:var(--theme-text-secondary,#718a9c)}.account-sync-row input,.account-sync-row select{height:34px;min-width:0;width:100%}.account-sync-row .settings-save{margin:0;flex-wrap:wrap}.account-sync-scope{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;line-height:1.8;margin:14px 0 0;color:var(--theme-text-secondary,#718a9c)}.account-sync-scope b{font-weight:400;color:var(--theme-text,#35536c)}.account-sync-form .error-text:empty{display:none}.account-sync-history{border-top:1px solid var(--border)}.account-sync-history td:last-child{min-width:200px}
+@media(max-width:600px){.account-sync-form{padding:14px}.account-sync-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}.account-sync-row>label{min-width:0}.account-sync-row .settings-save{grid-column:1/-1}.account-sync-scope{gap:2px}.account-sync-scope span{width:100%}}

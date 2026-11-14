@@ -109,9 +109,11 @@ class NativeMonitorTests(unittest.TestCase):
             native_monitor.finish({'items':[row(play=2000)],'pages':{UID:1}},options,'one')
             result=native_monitor.finish({'items':[row(),row(str(int(AID)+1)),row(str(int(AID)+2),'wrong')],'pages':{UID:1}},options,'two')
         self.assertEqual(result['imported']['imported'],2);self.assertEqual(len(result['errors']),1)
+        self.assertEqual(result['new_works'],1)
         self.assertEqual(store.q('SELECT COUNT(*) n FROM tracked_accounts')[0]['n'],1)
         account=store.q('SELECT * FROM tracked_accounts')[0]
         self.assertEqual(account['role'],'own');self.assertEqual(account['note'],'自己的备注')
+        self.assertIsNotNone(account['last_scan_at']);self.assertEqual(account['scan_pages'],1)
         works=store.q('SELECT * FROM tracked_account_videos');self.assertEqual(len(works),2)
         self.assertTrue(all(w['cover_path']=='/media/saved.jpg' and w['create_time']==1794000000 for w in works))
         video=next(v for v in insights.dashboard(90,include_archived=True)['videos'] if v['aweme_id']==AID)
