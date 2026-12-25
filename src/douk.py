@@ -27,6 +27,7 @@ PYTHON = ROOT / ".douk-venv" / ("Scripts/python.exe" if os.name == "nt" else "bi
 WORKER = ROOT / "scripts" / "douk_worker.py"
 SECRET_KEYS = {"cookie", "cookie_tiktok", "authorization", "token", "mstoken", "sessionid", "sessionid_ss", "sid_tt", "headers", "params"}
 LOCK = threading.RLock()
+_META_CACHE = {}
 QUEUE = deque()
 ACTIVE = {}
 STARTED = False
@@ -225,12 +226,40 @@ def metadata(job_id):
 
 def jobs():
     JOBS.mkdir(parents=True, exist_ok=True)
-    values = [read(p, {}) for p in JOBS.glob("*/meta.json")]
-    for value in values:
+    values = []
+    seen = set()
+    try:
+        entries = list(os.scandir(JOBS))
+    except OSError:
+        entries = []
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        meta_path = Path(entry.path) / "meta.json"
+        key = str(meta_path)
+        try:
+            st = meta_path.stat()
+        except OSError:
+            continue
+        seen.add(key)
+        cached = _META_CACHE.get(key)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            value = dict(cached[2])
+        else:
+            loaded = read(meta_path, {})
+            if not isinstance(loaded, dict):
+                loaded = {}
+            _META_CACHE[key] = (st.st_mtime_ns, st.st_size, loaded)
+            value = dict(loaded)
         if value.get("status") == "running":
-            progress = read(metadata(value["id"]).parent / "progress.json", {})
+            progress = read(Path(entry.path) / "progress.json", {})
             value["count"] = progress.get("count", value.get("count", 0))
             value["progress"] = progress
+        values.append(value)
+    if len(_META_CACHE) > len(seen) + 32:
+        for stale in list(_META_CACHE):
+            if stale not in seen:
+                _META_CACHE.pop(stale, None)
     return sorted(values, key=lambda x: x.get("created_at", ""), reverse=True)[:100]
 
 

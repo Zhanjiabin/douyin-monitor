@@ -6,7 +6,7 @@
   const time = v => G.timestamp(v, true), fullTime = v => G.timestamp(v);
   const stateName = {rising:'已观测增长',baseline:'正在积累基线',candidate:'待补采候选',classic:'旧作参考'};
   const laneName = {comic:'AI 漫剧',drama:'AI 短剧',pet:'AI 萌宠',cinema:'AI 大片',other:'AI 创作'};
-  let page = 0, size = 12, applied = {}, serial = 0, jobId = '', jobTimer, radarGroups = [];
+  let page = 0, size = 12, applied = {}, serial = 0, jobId = '', jobTimer, radarGroups = [], radarAbort = null;
   const picture = w => w.cover_path || w.cover_url
     ? `<img src="${esc(w.cover_path || w.cover_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
     : '<span class="radar-cover-empty">影</span>';
@@ -32,19 +32,33 @@
       <footer><span>近期 ${g.recent_works} 作 · 已有播放 ${g.plays_available}/${g.works}</span><button class="text-link" data-radar-group="${esc(g.id)}">全部作品</button><button class="text-link" data-radar-enrich="${esc(w.id)}">补采代表作</button></footer>
     </article>`;
   }
+  function renderSkeleton() {
+    const card = '<article class="radar-card radar-skeleton-card" aria-hidden="true"><div class="hub-skeleton-bar" style="width:52%;height:15px"></div><div class="hub-skeleton-bar" style="width:36%;margin-top:10px"></div><div class="radar-samples" style="margin-top:12px"><div><span class="radar-cover-empty hub-skeleton-box"></span><span class="hub-skeleton-bar" style="width:80%;margin-top:8px"></span></div><div><span class="radar-cover-empty hub-skeleton-box"></span><span class="hub-skeleton-bar" style="width:74%;margin-top:8px"></span></div><div><span class="radar-cover-empty hub-skeleton-box"></span><span class="hub-skeleton-bar" style="width:68%;margin-top:8px"></span></div></div></article>';
+    $('#radarCards').innerHTML = card.repeat(6);
+  }
   async function load() {
     const token = ++serial;
+    if (radarAbort) radarAbort.abort();
+    radarAbort = new AbortController();
+    $('#hubError').textContent = '';
+    renderSkeleton();
     try {
-      const result = await api(root+'library?query='+encodeURIComponent(JSON.stringify({...applied,page:page+1,page_size:size})));
+      const result = await api(root+'library?query='+encodeURIComponent(JSON.stringify({...applied,page:page+1,page_size:size})), undefined, {signal: radarAbort.signal});
       if (token !== serial) return;
       radarGroups = result.items; page = result.page-1;
       $('#radarCards').innerHTML = result.items.map(byCard).join('') || '<div class="hub-empty">没有符合条件的候选。可以调整条件，或点击“发现与追踪”采集。</div>';
       G.pagination($('#radarPager'), {total:result.total,page,pageSize:size,sizes:[12,24,48],unit:'个候选',onChange:(p,s)=>{page=p;size=s;load();$('.radar-grid-scroll').scrollTop=0;}});
-    } catch(e) { fail(e); }
+    } catch(e) {
+      if (e.name === 'AbortError' || token !== serial) return;
+      fail(e);
+      $('#radarCards').innerHTML = `<div class="hub-empty hub-error-box"><p>加载失败：${esc(e.message)}</p><button type="button" class="btn" data-radar-retry>重新加载</button></div>`;
+    }
   }
   const filters = $('#radarFilters');
-  filters.onsubmit = e => {e.preventDefault();applied=Object.fromEntries(new FormData(filters));page=0;load();};
+  const applyRadarFilters = () => { applied=Object.fromEntries(new FormData(filters)); page=0; load(); };
+  filters.onsubmit = e => {e.preventDefault(); applyRadarFilters();};
   filters.onreset = e => {e.preventDefault();filters.elements.keyword.value='';filters.elements.focus.value='ai';filters.elements.state.value='recent';applied={};page=0;load();};
+  filters.addEventListener('change', e => { if (e.target.matches('select')) applyRadarFilters(); });
   async function groupDetail(id) {
     const el = dialog('radarGroup','IP 作品','radar-group-dialog');
     const host = el.querySelector('.product-dialog-body');
@@ -121,6 +135,7 @@
             keywords:f.elements.keywords.value.split(/[\n，,]/).map(v=>v.trim()).filter(Boolean),confirmed:true};
           for(const name of ['interval_hours','recent_days','refresh_hours','watch_limit','cycle_calls','daily_calls'])body[name]=Number(f.elements[name].value);
           await api(root+'settings',body);$('#radarSettingsFeedback').textContent='已保存';
+          window.dispatchEvent(new CustomEvent('gc-radar-settings-saved',{detail:{enabled:body.enabled}}));
         }catch(error){$('#radarSettingsFeedback').textContent=error.message;}finally{b.disabled=false;}
       };
     }catch(e){host.innerHTML=`<p class="hub-error">${esc(e.message)}</p>`;}
@@ -136,6 +151,7 @@
   document.addEventListener('click', async e=>{
     const b=e.target.closest('button');if(!b)return;
     if(b.hasAttribute('data-radar-close'))b.closest('dialog').close();
+    if(b.hasAttribute('data-radar-retry'))load();
     if(b.hasAttribute('data-radar-run'))plan('cycle');
     if(b.dataset.radarEnrich)plan('enrich',[b.dataset.radarEnrich]);
     if(b.dataset.radarGroup)groupDetail(b.dataset.radarGroup);

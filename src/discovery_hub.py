@@ -17,9 +17,12 @@ import store
 import tikhub
 import creative_focus as creative
 import intelligence
+import media_cache
 from media_cache import cached_image
 
 LOCK = threading.RLock()
+_CACHE_LOCK = threading.Lock()
+_DECORATED_CACHE = {}
 PRICE_DATE = '2026-11-04'
 UNIT_USD = .001
 DEFAULTS = {'enabled': False, 'times': ['08:00', '20:00'], 'pages': 5,
@@ -28,20 +31,25 @@ DEFAULTS = {'enabled': False, 'times': ['08:00', '20:00'], 'pages': 5,
             'enabled_at': '', 'revision': ''}
 
 
-def init():
-    d.init()
+def _init_tables():
     for sql in (
         'CREATE TABLE IF NOT EXISTS discovery_hub_index(snapshot_id TEXT PRIMARY KEY)',
         'CREATE TABLE IF NOT EXISTS discovery_entries(kind TEXT NOT NULL,item_id TEXT NOT NULL,value_json TEXT NOT NULL,first_seen TEXT NOT NULL,last_seen TEXT NOT NULL,PRIMARY KEY(kind,item_id))',
         'CREATE TABLE IF NOT EXISTS discovery_sightings(snapshot_id TEXT NOT NULL,kind TEXT NOT NULL,item_id TEXT NOT NULL,source TEXT NOT NULL,scope_key TEXT NOT NULL,query_json TEXT NOT NULL,observed_at TEXT NOT NULL,value_json TEXT NOT NULL,PRIMARY KEY(snapshot_id,item_id))',
         'CREATE INDEX IF NOT EXISTS discovery_seen_item ON discovery_sightings(kind,item_id,observed_at)',
         'CREATE INDEX IF NOT EXISTS discovery_seen_scope ON discovery_sightings(scope_key,observed_at)',
+        'CREATE INDEX IF NOT EXISTS discovery_seen_kind_source ON discovery_sightings(kind,source,observed_at)',
         'CREATE TABLE IF NOT EXISTS discovery_hub_settings(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL)',
         'CREATE TABLE IF NOT EXISTS discovery_hub_runs(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,payload_json TEXT NOT NULL)',
         'CREATE TABLE IF NOT EXISTS discovery_hub_slots(kind TEXT NOT NULL,slot TEXT NOT NULL,status TEXT NOT NULL,payload_json TEXT NOT NULL,PRIMARY KEY(kind,slot))',
         'CREATE TABLE IF NOT EXISTS discovery_reports(id TEXT PRIMARY KEY,kind TEXT NOT NULL,start_at TEXT NOT NULL,end_at TEXT NOT NULL,generated_at TEXT NOT NULL,payload_json TEXT NOT NULL)',
     ):
         store.x(sql)
+
+
+def init():
+    d.init()
+    store.ensure_once('discovery_hub.tables', _init_tables)
 
 
 def ingest(snapshot_id):
@@ -92,8 +100,9 @@ def ingest(snapshot_id):
 
 def backfill():
     init()
-    for row in store.q('SELECT s.id FROM discovery_snapshots s LEFT JOIN discovery_hub_index i ON s.id=i.snapshot_id WHERE i.snapshot_id IS NULL ORDER BY s.created_at,s.id'):
-        ingest(row['id'])
+    pending = store.q_tuples('SELECT s.id FROM discovery_snapshots s LEFT JOIN discovery_hub_index i ON s.id=i.snapshot_id WHERE i.snapshot_id IS NULL ORDER BY s.created_at,s.id')
+    for (snap_id,) in pending:
+        ingest(snap_id)
 
 
 def config():
@@ -229,65 +238,160 @@ def automation():
             'recent_slots': store.q('SELECT kind,slot,status,payload_json FROM discovery_hub_slots ORDER BY slot DESC LIMIT 12')}
 
 
-def all_rows(kind='works', include_native=False, until=None):
-    backfill()
+def _sightings_where(kind='works', include_native=False, until=None, source=''):
     args = [kind]
     where = 'kind=?'
-    if not include_native:
+    if source:
+        where += ' AND source=?'
+        args.append(source)
+    elif not include_native:
         where += " AND source NOT IN ('native','native_hot')"
     if until:
         where += ' AND observed_at<?'
         args.append(until)
-    rows = store.q('SELECT * FROM discovery_sightings WHERE ' + where + ' ORDER BY observed_at,snapshot_id,item_id', args)
-    return rows
+    return where, args
+
+
+def all_rows(kind='works', include_native=False, until=None, source=''):
+    backfill()
+    where, args = _sightings_where(kind, include_native, until, source)
+    return store.q('SELECT * FROM discovery_sightings WHERE ' + where + ' ORDER BY observed_at,snapshot_id,item_id', args)
+
+
+def _all_rows_tuples(kind='works', include_native=False, until=None, source=''):
+    backfill()
+    where, args = _sightings_where(kind, include_native, until, source)
+    return store.q_tuples('SELECT kind,item_id,source,scope_key,query_json,observed_at,value_json FROM discovery_sightings WHERE ' + where + ' ORDER BY observed_at,snapshot_id,item_id', args)
 
 
 def decorate(observations, until=None):
     grouped = defaultdict(list)
     for row in observations:
-        grouped[row['item_id']].append(row)
+        if isinstance(row, tuple):
+            grouped[row[1]].append(row)
+        else:
+            grouped[row['item_id']].append((
+                row['kind'], row['item_id'], row['source'], row['scope_key'],
+                row['query_json'], row['observed_at'], row['value_json'],
+            ))
     entries = []
     names = {str(c['value']): c['label'] for c in d.categories()}
+    query_cache = {}
+    def parse_query(raw_q):
+        parsed = query_cache.get(raw_q)
+        if parsed is None:
+            parsed = json.loads(raw_q)
+            query_cache[raw_q] = parsed
+        return parsed
+    media_lookup = media_cache.cached_lookup()
     for ident, rows in grouped.items():
         latest = rows[-1]
-        if latest['kind']=='hot':
-            live=[r for r in rows if r['source']=='hot_live']
-            if live and datetime.fromisoformat(rows[-1]['observed_at'])-datetime.fromisoformat(live[-1]['observed_at'])<=timedelta(hours=36):
-                latest=live[-1]
-        item = json.loads(latest['value_json'])
+        kind_val = latest[0]
+        if kind_val == 'hot':
+            live = [r for r in rows if r[2] == 'hot_live']
+            if live and datetime.fromisoformat(rows[-1][5]) - datetime.fromisoformat(live[-1][5]) <= timedelta(hours=36):
+                latest = live[-1]
+        latest_obs = latest[5]
+        item = json.loads(latest[6])
         # Last seen keeps its own source and metric units; no field mixing across boards.
-        item.update(id=ident, kind=latest['kind'], first_seen=rows[0]['observed_at'], last_seen=latest['observed_at'])
-        item['scope_key']=latest['scope_key']
-        item['query']=json.loads(latest['query_json'])
-        boards = {}
+        item.update(id=ident, kind=kind_val, first_seen=rows[0][5], last_seen=latest_obs)
+        item['scope_key'] = latest[3]
+        item['query'] = parse_query(latest[4])
+        prev = None
+        latest_scope = latest[3]
+        if len(rows) > 1:
+            for r in reversed(rows):
+                if r[3] == latest_scope and r[5] < latest_obs:
+                    prev = r
+                    break
+        before = json.loads(prev[6]) if prev is not None else None
+        board_rows = {}
         scopes = set()
         for r in rows:
-            q = json.loads(r['query_json'])
+            q = parse_query(r[4])
             scopes.update(q.get('categories') or ([q['category']] if q.get('category') else []))
-            boards[r['source']] = {'source': r['source'], 'title': d.SOURCES[r['source']][0],
-                                   'rank': json.loads(r['value_json']).get('rank'), 'observed_at': r['observed_at']}
-        item['boards'] = list(boards.values())
-        item['categories'] = sorted(scopes)
-        item['scope_names'] = [names.get(c, c) for c in sorted(scopes)]
-        comparable = [r for r in rows if r['scope_key'] == latest['scope_key'] and r['observed_at']<latest['observed_at']]
+            board_rows[r[2]] = r
+        boards = []
+        for src, r in board_rows.items():
+            if r is latest:
+                rank = item.get('rank')
+            elif r is prev:
+                rank = before.get('rank')
+            else:
+                rank = json.loads(r[6]).get('rank')
+            boards.append({'source': src, 'title': d.SOURCES[src][0], 'rank': rank, 'observed_at': r[5]})
+        item['boards'] = boards
+        sorted_scopes = sorted(scopes)
+        item['categories'] = sorted_scopes
+        item['scope_names'] = [names.get(c, c) for c in sorted_scopes]
         item['comparison'] = None
-        if comparable:
-            prev = comparable[-1]
-            before = json.loads(prev['value_json'])
+        if before is not None:
             delta = lambda key: item.get(key) - before[key] if item.get(key) is not None and before.get(key) is not None else None
-            item['comparison'] = {'previous_at': prev['observed_at'], 'current_at': latest['observed_at'],
+            item['comparison'] = {'previous_at': prev[5], 'current_at': latest_obs,
                                   'rank_change': -delta('rank') if delta('rank') is not None else None,
                                   'heat_change': delta('heat'), 'heat_percent': round(delta('heat') / before['heat'] * 100, 1) if delta('heat') is not None and before.get('heat') else None,
                                   'board_play_change': delta('board_play_count')}
         item['observations'] = len(rows)
         for field in ('cover', 'avatar'):
-            saved = cached_image(item.get(field+'_url'))
+            saved = media_cache.cached_from_lookup(item.get(field+'_url'), media_lookup)
             if saved:
                 item[field+'_path'] = saved
         entries.append(item)
     import ip_radar
     ip_radar.overlay([r for r in entries if r['kind'] == 'works'], until=until)
     return account_states(entries)
+
+
+def cache_version():
+    """Table-scoped fingerprint so unrelated DB writes never bust discovery caches."""
+    init()
+    import ip_radar
+    ip_radar.init()
+    intelligence.init_account_tables()
+    now_stamp = ip_radar.stamp()
+    with store._LOCK:
+        conn = store.get_conn()
+        data_ver = conn.execute('PRAGMA data_version').fetchone()[0]
+        row = conn.execute(
+            """SELECT
+                (SELECT COUNT(*) FROM discovery_sightings),
+                (SELECT COALESCE(MAX(rowid), 0) FROM discovery_sightings),
+                (SELECT COUNT(*) FROM discovery_snapshots),
+                (SELECT COUNT(*) FROM radar_details),
+                (SELECT COALESCE(MAX(observed_at), '') FROM radar_details),
+                (SELECT COUNT(*) FROM video_metric_events),
+                (SELECT COALESCE(MAX(id), 0) FROM video_metric_events),
+                (SELECT COUNT(*) FROM radar_attempts),
+                (SELECT COALESCE(MAX(rowid), 0) FROM radar_attempts),
+                (SELECT COALESCE(SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END), 0) FROM radar_attempts),
+                (SELECT COALESCE(GROUP_CONCAT(aweme_id), '') FROM (SELECT aweme_id FROM radar_pins WHERE enabled=1 ORDER BY aweme_id)),
+                (SELECT COUNT(*) FROM radar_auto_watch),
+                (SELECT COALESCE(SUM(CASE WHEN expires_at>? THEN 1 ELSE 0 END), 0) FROM radar_auto_watch),
+                (SELECT COUNT(*) FROM tracked_accounts),
+                (SELECT COALESCE(SUM(enabled), 0) FROM tracked_accounts),
+                (SELECT COUNT(*) FROM tracked_account_videos)""",
+            (now_stamp,),
+        ).fetchone()
+        return (id(conn), str(store.DB_PATH), data_ver, tuple(row))
+
+
+def decorated_cached(kind='works', include_native=False):
+    """Cache the full decorated + classified view keyed on discovery tables, media and clock minute."""
+    backfill()
+    token = (cache_version(), media_cache.cache_token(), d.now().strftime('%Y-%m-%dT%H:%M'))
+    key = (kind, bool(include_native))
+    cached = _DECORATED_CACHE.get(key)
+    if cached and cached[0] == token:
+        return [dict(r) for r in cached[1]]
+    with _CACHE_LOCK:
+        cached = _DECORATED_CACHE.get(key)
+        if cached and cached[0] == token:
+            return [dict(r) for r in cached[1]]
+        rows = decorate(_all_rows_tuples(kind, include_native))
+        for row in rows:
+            row['creative'] = creative.classify(row)
+        _DECORATED_CACHE[key] = (token, rows)
+        return [dict(r) for r in rows]
 
 
 def account_states(items):
@@ -366,19 +470,32 @@ def library(data=None, export_all=False):
     if kind not in {'works', 'hot'}:
         raise ValueError('内容类型无效')
     native = data.get('provider') == 'all'
-    observations = all_rows(kind, native)
     source = str(data.get('source') or '')
     category = str(data.get('category') or '')
-    if source:
-        if source not in d.SOURCES:
-            raise ValueError('榜单来源无效')
-        observations = [r for r in observations if r['source'] == source]
-    if category:
-        observations = [r for r in observations if category in list(map(str, json.loads(r['query_json']).get('categories') or [json.loads(r['query_json']).get('category')]))]
-    rows = decorate(observations)
+    if source and source not in d.SOURCES:
+        raise ValueError('榜单来源无效')
+    if not source and not category:
+        rows = decorated_cached(kind, native)
+    else:
+        if source and not native and source in {'native', 'native_hot'}:
+            observations = []
+        else:
+            observations = _all_rows_tuples(kind, native, source=source)
+        if category:
+            query_cache = {}
+            def has_cat(raw_q):
+                hit = query_cache.get(raw_q)
+                if hit is None:
+                    q = json.loads(raw_q)
+                    cats = q.get('categories') or ([q['category']] if q.get('category') else [])
+                    hit = category in {str(c) for c in cats}
+                    query_cache[raw_q] = hit
+                return hit
+            observations = [r for r in observations if has_cat(r[4])]
+        rows = decorate(observations)
+        for row in rows:
+            row['creative'] = creative.classify(row)
     focus = creative.validate(data.get('focus'))
-    for row in rows:
-        row['creative'] = creative.classify(row)
     rows = [row for row in rows if creative.matches(row, focus)]
     data_status = data.get('data_status', 'all')
     if data_status not in {'all', 'available', 'pending', 'watching'}:
@@ -423,8 +540,18 @@ def library(data=None, export_all=False):
     page = d.integer(data.get('page', 1), 1, 1000000, '页码')
     total = len(rows)
     page = min(page, max(1, (total+size-1)//size))
-    return {'items': rows if export_all else rows[(page-1)*size:page*size], 'total': total, 'page': page, 'page_size': size,
-            'last_updated': max((r['last_seen'] for r in rows), default=None), 'query': data}
+    summary = {
+        'total': total,
+        'with_plays': sum(r.get('play_count') is not None for r in rows),
+        'pending_plays': sum(r.get('play_count') is None for r in rows),
+        'watching': sum(bool(r.get('radar_watching')) for r in rows),
+        'verified_authors': sum(bool(r.get('identity_verified')) for r in rows),
+    } if kind == 'works' else {'total': total}
+    slice_rows = rows if export_all else rows[(page-1)*size:page*size]
+    if not export_all:
+        slice_rows = [{k: v for k, v in r.items() if k != 'provider_data'} for r in slice_rows]
+    return {'items': slice_rows, 'total': total, 'page': page, 'page_size': size,
+            'last_updated': max((r['last_seen'] for r in rows), default=None), 'query': data, 'summary': summary}
 
 
 def history(kind, ident):
@@ -597,9 +724,11 @@ def tick(at=None):
             if cfg['weekly_report'] and at.weekday() == 0:
                 due.append(('weekly', moment))
         for kind, moment in due:
+            slot = moment.isoformat()
+            if store.q('SELECT 1 FROM discovery_hub_slots WHERE kind=? AND slot=?', (kind, slot)):
+                continue
             if kind!='sync' and any(r['status']=='running' for r in [run_state(row['id']) for row in store.q('SELECT id FROM discovery_hub_runs ORDER BY created_at DESC LIMIT 8')]):
                 continue
-            slot = moment.isoformat()
             with store._LOCK, store.get_conn() as conn:
                 inserted=conn.execute('INSERT OR IGNORE INTO discovery_hub_slots VALUES(?,?,?,?)', (kind,slot,'claimed','{}')).rowcount
             if not inserted:continue

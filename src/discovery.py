@@ -48,8 +48,7 @@ def now():
     return datetime.now(TZ)
 
 
-def init():
-    intelligence.init_account_tables()
+def _init_tables():
     for sql in (
         'CREATE TABLE IF NOT EXISTS discovery_snapshots(id TEXT PRIMARY KEY,query_key TEXT NOT NULL,source TEXT NOT NULL,query_json TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL,job_id TEXT)',
         'CREATE INDEX IF NOT EXISTS discovery_query_time ON discovery_snapshots(query_key,created_at)',
@@ -60,6 +59,11 @@ def init():
         'CREATE TABLE IF NOT EXISTS discovery_slots(rule_id TEXT NOT NULL,slot TEXT NOT NULL,revision TEXT NOT NULL,status TEXT NOT NULL,job_id TEXT,error TEXT,PRIMARY KEY(rule_id,slot,revision))',
     ):
         store.x(sql)
+
+
+def init():
+    intelligence.init_account_tables()
+    store.ensure_once('discovery.tables', _init_tables)
 
 
 def settings():
@@ -76,8 +80,14 @@ def save_settings(data):
     return settings()
 
 
+_CATEGORIES = None
+
+
 def categories():
-    return json.loads((ROOT/'integrations/discovery-categories.json').read_text(encoding='utf-8'))['categories']
+    global _CATEGORIES
+    if _CATEGORIES is None:
+        _CATEGORIES = json.loads((ROOT/'integrations/discovery-categories.json').read_text(encoding='utf-8'))['categories']
+    return _CATEGORIES
 
 
 def integer(value,minimum,maximum,label):

@@ -1,5 +1,6 @@
 """Persist public Douyin thumbnails. Never proxy arbitrary URLs from web requests."""
 import hashlib
+import os
 import re
 from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor
@@ -8,10 +9,44 @@ from config import DATA_DIR
 
 MEDIA_DIR = DATA_DIR / "media"
 SAFE_NAME = re.compile(r"[a-f0-9]{64}\.(?:jpg|png|webp)$")
+_EPOCH = 0
 
 
 def media_path(name):
     return MEDIA_DIR / name if SAFE_NAME.fullmatch(name) else None
+
+
+def cache_token():
+    try:
+        mtime = MEDIA_DIR.stat().st_mtime_ns
+    except OSError:
+        mtime = 0
+    return (str(MEDIA_DIR), _EPOCH, mtime)
+
+
+def cached_lookup():
+    """Scan MEDIA_DIR once to resolve many URLs without per-item stat() calls."""
+    order = {'jpg': 0, 'png': 1, 'webp': 2}
+    best = {}
+    try:
+        with os.scandir(MEDIA_DIR) as entries:
+            for entry in entries:
+                name = entry.name
+                if not SAFE_NAME.fullmatch(name) or not entry.is_file():
+                    continue
+                stem, ext = name.rsplit('.', 1)
+                prev = best.get(stem)
+                if prev is None or order[ext] < order[prev[1]]:
+                    best[stem] = (f'/media/{name}', ext)
+    except OSError:
+        return {}
+    return {stem: path for stem, (path, _) in best.items()}
+
+
+def cached_from_lookup(url, lookup):
+    if not url or not isinstance(url, str) or not lookup:
+        return None
+    return lookup.get(hashlib.sha256(url.encode()).hexdigest())
 
 
 def cached_image(url):
@@ -61,6 +96,8 @@ def cache_image(url):
             temporary = target.with_suffix(".part")
             temporary.write_bytes(raw)
             temporary.replace(target)
+            global _EPOCH
+            _EPOCH += 1
             return f"/media/{target.name}"
     except (requests.RequestException, OSError):
         return None

@@ -46,7 +46,7 @@
   const roles={own:'自有',peer:'同行',unclassified:'未分组'};
   const statusNames={queued:'排队中',running:'进行中',completed:'已完成',partial:'部分完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
   const actionNames={account:'同步账号作品',video:'更新作品详情',playback:'更新作品数据',comments:'采集评论',download:'下载视频'};
-  async function api(path,payload){const r=await fetch(path,payload===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const data=await r.json();if(!r.ok||data.error)throw Error(data.error||'请求失败');return data;}
+  async function api(path,payload,options){const init=payload===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};if(options?.signal)init.signal=options.signal;const r=await fetch(path,init);const data=await r.json();if(!r.ok||data.error)throw Error(data.error||'请求失败');return data;}
   const download=url=>url+(url.includes('?')?'&':'?')+'download=1';
   const pagers=new WeakMap();
   function pagination(container,options){

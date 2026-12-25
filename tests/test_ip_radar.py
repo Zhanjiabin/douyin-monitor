@@ -275,6 +275,67 @@ class RadarTests(unittest.TestCase):
         radar.save_detail(response,self.aid,radar.stamp(),'profile-placeholder')
         self.assertEqual(hub.library()['items'][0]['fans'],17800)
 
+    def test_verified_author_baseline_and_large_library_stay_fast(self):
+        import time
+        rows = self.seed(4, sec_uid=self.uid)
+        for i, row in enumerate(rows):
+            row['title'] = f'《独立剧{i}》第1集 #AI漫剧'
+            row['digg_count'] = [100, 200, 300, 1200][i]
+            row['creative'] = creative.classify(row)
+        computed = radar.groups(rows, now=self.now)
+        top = next(g for g in computed if g['name'] == '独立剧3')
+        self.assertEqual(top['account_baseline_samples'], 3)
+        self.assertEqual(top['sample_median_likes'], 200)
+        self.assertEqual(top['breakout_multiple'], 6.0)
+
+        # Regression test: 3,000 distinct works must not trigger O(G*N) stalls,
+        # and cache must invalidate immediately on new snapshot writes.
+        self.seed(3000)
+        t0 = time.monotonic()
+        first = hub.library({'focus': 'ai', 'page': 1, 'page_size': 20})
+        cold_lib = time.monotonic() - t0
+        t1 = time.monotonic()
+        second = hub.library({'focus': 'ai', 'page': 2, 'page_size': 20})
+        warm_lib = time.monotonic() - t1
+        t2 = time.monotonic()
+        grouped = radar.library({'focus': 'ai', 'page': 1, 'page_size': 12})
+        cold_groups = time.monotonic() - t2
+        t3 = time.monotonic()
+        radar.status()
+        warm_status = time.monotonic() - t3
+        self.assertEqual(first['total'], 3000)
+        self.assertEqual(second['total'], 3000)
+        self.assertGreater(grouped['total'], 100)
+        self.assertLess(cold_lib, 5.0)
+        self.assertLess(warm_lib, 0.5)
+        self.assertLess(cold_groups, 5.0)
+        self.assertLess(warm_status, 0.5)
+        # Adding a new snapshot must immediately appear without stale caching.
+        self.seed(1, id='7703151458754999999', aweme_id='7703151458754999999', title='《新增测试剧》第1集 #AI漫剧')
+        self.assertEqual(hub.library({'focus': 'ai', 'keyword': '新增测试剧'})['total'], 1)
+
+    def test_discovery_summary_payload_slimming_and_scoped_cache_version(self):
+        self.seed(3, provider_data={'raw': 'x' * 4000})
+        res = hub.library({'focus': 'ai'})
+        self.assertEqual(res['summary']['total'], 3)
+        self.assertEqual(res['summary']['with_plays'], 0)
+        self.assertEqual(res['summary']['pending_plays'], 3)
+        self.assertNotIn('provider_data', res['items'][0])
+        ver_before = hub.cache_version()
+        # Unrelated table writes must not invalidate the discovery cache version.
+        store.x("INSERT INTO playback_requests(created_at,source,mode,video_ids,status) VALUES(?,?,?,?,?)",
+                (store.now_str(), 'tikhub_api', 'test', '[]', 'completed'))
+        radar.save_config({'enabled': False})
+        self.assertEqual(hub.cache_version(), ver_before)
+        # Lightweight radar summary works without scanning works/groups.
+        s = radar.summary()
+        self.assertFalse(s['enabled'])
+        self.assertEqual(s['daily_calls'], 30)
+        self.assertEqual(s['global_daily_limit'], 100)
+        # Pinning a work immediately updates the scoped cache version.
+        radar.pin({'id': self.aid, 'enabled': True})
+        self.assertNotEqual(hub.cache_version(), ver_before)
+
 
 if __name__ == '__main__':
     unittest.main()

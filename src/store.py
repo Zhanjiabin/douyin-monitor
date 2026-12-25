@@ -7,6 +7,8 @@ from config import DB_PATH, ensure_dirs
 
 _LOCK = threading.RLock()
 _CONN = None
+_INIT_CONN = None
+_INIT_DONE = set()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS watchlist (
@@ -125,16 +127,44 @@ def today_str():
 
 
 def get_conn():
-    global _CONN
+    global _CONN, _INIT_CONN
     with _LOCK:
         if _CONN is None:
             ensure_dirs()
             _CONN = sqlite3.connect(str(DB_PATH), check_same_thread=False)
             _CONN.row_factory = sqlite3.Row
+            try:
+                _CONN.execute("PRAGMA journal_mode=WAL")
+                _CONN.execute("PRAGMA synchronous=NORMAL")
+                _CONN.execute("PRAGMA busy_timeout=10000")
+            except sqlite3.OperationalError:
+                pass
             _CONN.executescript(SCHEMA)
             _CONN.commit()
             _migrate(_CONN)
+            _INIT_DONE.clear()
+            _INIT_CONN = _CONN
         return _CONN
+
+
+def ensure_once(key, fn):
+    global _INIT_CONN
+    with _LOCK:
+        conn = get_conn()
+        if _INIT_CONN is not conn:
+            _INIT_DONE.clear()
+            _INIT_CONN = conn
+        if key in _INIT_DONE:
+            return
+        fn()
+        _INIT_DONE.add(key)
+
+
+def db_state():
+    with _LOCK:
+        conn = get_conn()
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+        return (id(conn), str(DB_PATH), conn.total_changes, version)
 
 
 def init_db():
@@ -144,8 +174,15 @@ def init_db():
 def q(sql, args=()):
     with _LOCK:
         cur = get_conn().execute(sql, args)
-        rows = [dict(r) for r in cur.fetchall()]
-        return rows
+        raw = cur.fetchall()
+    return [dict(r) for r in raw]
+
+
+def q_tuples(sql, args=()):
+    with _LOCK:
+        cur = get_conn().cursor()
+        cur.row_factory = None
+        return cur.execute(sql, args).fetchall()
 
 
 def x(sql, args=()):

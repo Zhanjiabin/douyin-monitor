@@ -25,7 +25,7 @@ MODES = {
 }
 
 
-def init():
+def _init_tables():
     store.x("""CREATE TABLE IF NOT EXISTS playback_requests (
         id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, source TEXT NOT NULL,
         mode TEXT NOT NULL, video_ids TEXT NOT NULL, status TEXT NOT NULL,
@@ -35,6 +35,10 @@ def init():
         source TEXT NOT NULL, scope TEXT NOT NULL, play_count INTEGER,
         digg_count INTEGER, comment_count INTEGER, collect_count INTEGER, share_count INTEGER,
         request_id TEXT, PRIMARY KEY(aweme_id,fetch_date,source,scope))""")
+
+
+def init():
+    store.ensure_once("playback.tables", _init_tables)
 
 
 def settings(public=True):

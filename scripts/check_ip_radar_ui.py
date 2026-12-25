@@ -73,9 +73,14 @@ try:
         page.goto(base+'/discover');page.wait_for_selector('#hubTable tbody [data-hub-detail]')
         assert page.locator('#hubTable thead').inner_text().count('窗口')==0
         assert page.locator('#hubTable tbody tr').count()==20
+        page.wait_for_function("document.querySelector('#hubAutomation').textContent.includes('已暂停')")
+        assert '共 64 条' in page.locator('#hubSummary').inner_text()
+        # Dropdowns and quick-filter pills apply immediately without clicking Search.
         page.select_option('#hubFilters [name=focus]','pet')
-        assert page.locator('#hubTable tbody tr').count()==20
-        page.click('#hubFilters [type=submit]')
+        page.wait_for_function("document.querySelector('#hubPager [data-pager-total]').textContent==='共 16 条作品'")
+        assert page.locator('#hubQuickbar [data-quick-focus=pet].active').count()==1
+        page.click('#hubQuickbar [data-quick-focus=comic]')
+        page.wait_for_function("document.querySelector('#hubFilters [name=focus]').value==='comic'")
         page.wait_for_function("document.querySelector('#hubPager [data-pager-total]').textContent==='共 16 条作品'")
         page.click('#hubFilters [type=reset]')
         page.wait_for_function("document.querySelector('#hubPager [data-pager-total]').textContent==='共 64 条作品'")

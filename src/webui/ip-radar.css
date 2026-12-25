@@ -68,3 +68,5 @@
 @media(max-width:800px){.radar-settings-layout{grid-template-columns:1fr}.radar-plan-preview{border-left:0;border-top:1px solid var(--hub-line);padding:16px 0 0}.radar-target-list{max-height:230px}.radar-kind{display:none}.radar-group-heading{align-items:flex-start;flex-direction:column}.radar-samples img{height:140px}}
 @media(max-width:650px){#radarCards{grid-template-columns:1fr}.radar-card{padding:12px}.radar-settings-dialog .product-dialog-body,.radar-task-dialog .product-dialog-body{padding:12px}.radar-setting-switch{align-items:flex-start;flex-direction:column}.radar-settings-fields{gap:10px}.radar-task-quote{align-items:flex-start;flex-direction:column}.hub-header-actions #hubFind{display:none}.hub-header-actions .btn{font-size:11px}.radar-samples img{height:135px}.radar-name{font-size:15px}.radar-grid-scroll{min-height:100px}}
 @media(max-width:650px){#radarFilters select{flex:1 1 43%;max-width:none}#radarFilters>.btn{flex:1 1 43%}}
+.radar-skeleton-card{pointer-events:none}
+.radar-skeleton-card .radar-cover-empty{height:145px}

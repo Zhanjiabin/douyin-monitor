@@ -36,7 +36,17 @@ REFERENCES = [
 
 TUTORIAL = re.compile(r'教程|教学|工作流|提示词|保姆级|训练模型|工具测评|工具评测|AI工具|模型测评|卖课|课程|招学员|软件安装|一键生成工具', re.I)
 AI = re.compile(r'\bai\b|aigc|人工智能|seedance|seko|RoboNeo|LibTV|\bVeo\d?\b|\bSora\d?\b|可灵|即梦|豆包', re.I)
+AI_CN = re.compile(r'ai(?:漫|短|真|萌|宠|小猫|小狗|电影|影片|大|剧|原|创|视|动|作|生|中式|国风|科幻|奇幻|史诗)|(?:由|使用)\s*ai', re.I)
 SERIES = re.compile(r'(?<!\w)(?:渡骸|南僵)(?=$|\W|第[一二三四五六七八九十百\d])')
+COMIC_RE = re.compile(r'漫剧|动画短剧|动画连续剧', re.I)
+DRAMA_RE = re.compile(r'短剧|真人|剧集')
+PET_AI_RE = re.compile(r'萌宠|宠物|小猫|猫咪|小狗|奶猫|奶鼠|拟人动物|动物拟人|动物故事|哈基米|萌萌|治愈系猫')
+PET_REF_RE = re.compile(r'猫子柒|云咪|juju某猪', re.I)
+EXPLICIT_FILM_RE = re.compile(r'ai(?:gc)?\s*(?:原创|剧情|动画|科幻|奇幻)?\s*(?:大片|电影|影视短片)|#(?:原创电影|剧情大片|科幻短片|奇幻短片)', re.I)
+FILM_STYLE_RE = re.compile(r'中式恐怖|科幻短片|奇幻短片|史诗')
+OTHER_AI_RE = re.compile(r'短片|原创动画|原创故事|原创视频|AI视频|AI创作|AI原创|脑洞', re.I)
+HASHTAG_RE = re.compile(r'#[^\s#@，,。!！?？]{1,32}')
+LANE_TITLES = {lane['id']: lane['title'] for lane in LANES}
 
 
 def validate(value):
@@ -49,24 +59,24 @@ def validate(value):
 def classify(item):
     title = str(item.get('title') or '')
     # Chinese hashtags commonly touch "AI", so word-boundaries alone miss them.
-    has_ai = bool(AI.search(title) or re.search(r'ai(?:漫|短|真|萌|宠|小猫|小狗|电影|影片|大|剧|原|创|视|动|作|生|中式|国风|科幻|奇幻|史诗)|(?:由|使用)\s*ai', title, re.I))
+    has_ai = bool(AI.search(title) or AI_CN.search(title))
     if TUTORIAL.search(title):
         return {'lanes': [], 'labels': [], 'evidence': [], 'excluded': '教程 / 工具内容'}
     found = []
-    if re.search(r'漫剧|动画短剧|动画连续剧', title, re.I):
+    if COMIC_RE.search(title):
         found.append('comic')
-    if has_ai and re.search(r'短剧|真人|剧集', title) and 'comic' not in found:
+    if has_ai and DRAMA_RE.search(title) and 'comic' not in found:
         found.append('drama')
-    if (has_ai and re.search(r'萌宠|宠物|小猫|猫咪|小狗|奶猫|奶鼠|拟人动物|动物拟人|动物故事|哈基米|萌萌|治愈系猫', title)) or re.search(r'猫子柒|云咪|juju某猪', title, re.I):
+    if (has_ai and PET_AI_RE.search(title)) or PET_REF_RE.search(title):
         found.append('pet')
-    explicit_film = re.search(r'ai(?:gc)?\s*(?:原创|剧情|动画|科幻|奇幻)?\s*(?:大片|电影|影视短片)|#(?:原创电影|剧情大片|科幻短片|奇幻短片)', title, re.I)
-    film_style = re.search(r'中式恐怖|科幻短片|奇幻短片|史诗', title) and 'pet' not in found
+    explicit_film = EXPLICIT_FILM_RE.search(title) if has_ai else None
+    film_style = (FILM_STYLE_RE.search(title) and 'pet' not in found) if has_ai else None
     if SERIES.search(title) or (has_ai and (explicit_film or film_style)):
         found.append('cinema')
-    if not found and has_ai and re.search(r'短片|原创动画|原创故事|原创视频|AI视频|AI创作|AI原创|脑洞', title, re.I):
+    if not found and has_ai and OTHER_AI_RE.search(title):
         found.append('other')
-    evidence = re.findall(r'#[^\s#@，,。!！?？]{1,32}', title)[:8]
-    labels = [lane['title'] for lane in LANES if lane['id'] in found]
+    evidence = HASHTAG_RE.findall(title)[:8]
+    labels = [LANE_TITLES[lid] for lid in found if lid in LANE_TITLES]
     if 'other' in found:
         labels.append('其他 AI 创作')
     return {'lanes': found, 'labels': labels, 'evidence': evidence, 'excluded': ''}

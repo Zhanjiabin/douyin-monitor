@@ -16,12 +16,15 @@ import uuid
 import creative_focus as creative
 import discovery as d
 import douk
+import media_cache
 import metric_history as mh
 import playback
 import store
 import tikhub
 
 LOCK = threading.RLock()
+_GROUPS_LOCK = threading.Lock()
+_GROUPS_CACHE = None
 DETAIL = '/api/v1/douyin/app/v3/fetch_one_video_v3'
 STATISTICS = '/api/v1/douyin/app/v3/fetch_video_statistics'
 METRICS = mh.METRICS
@@ -39,9 +42,15 @@ COMPILATION = re.compile(r'一口气|合集|完整版|全集')
 EPISODE = re.compile(r'第\s*[零一二三四五六七八九十百两\d]+\s*[集话章]|[Ee][Pp]\.?\s*\d+')
 GENERIC = re.compile(r'^(?:ai|aigc|AI.*(?:计划|创作|视频|萌宠|漫剧|短剧)|抖音.*|.*(?:教程|工具|工作流|成长计划|扶持计划|新星计划|激励计划)|'
                      r'可爱|萌宠|短剧|漫剧|原创|动画|剧情|影视|治愈|治愈系|搞笑|恐怖|末日|悬疑|小说|动漫|国漫|推荐|热门|上热门|seko|即梦.*|可灵.*|RoboNeo|LibTV.*)$', re.I)
+WS_RE = re.compile(r'\s+')
+EP_SPLIT_RE = re.compile(r'第[零一二三四五六七八九十百两\d]+[季集话章]|[Ee][Pp]\.?\d+|合集\d*')
+BRACKET_RE = re.compile(r'[《【「『]([^》】」』\n]{2,40})[》】」』]')
+PREFIX_SPLIT_RE = re.compile(r'[#@\n]')
+TAG_RE = re.compile(r'#([^\s#@，,。!！?？|｜]{2,32})')
+NOISE_TAG_RE = re.compile(r'喊话|复刻|卡点|同款|唱歌|创作|生成|制作|模型|推荐|补贴|优惠|模仿|原创动画|新星|热门', re.I)
 
 
-def init():
+def _init_tables():
     for sql in (
         'CREATE TABLE IF NOT EXISTS radar_settings(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL)',
         'CREATE TABLE IF NOT EXISTS radar_details(aweme_id TEXT NOT NULL,observed_at TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(aweme_id,observed_at))',
@@ -52,6 +61,10 @@ def init():
         'CREATE TABLE IF NOT EXISTS radar_auto_watch(aweme_id TEXT PRIMARY KEY,added_at TEXT NOT NULL,expires_at TEXT NOT NULL)',
     ):
         store.x(sql)
+
+
+def init():
+    store.ensure_once('ip_radar.tables', _init_tables)
     mh.init()
 
 
@@ -111,8 +124,8 @@ def usage():
 
 
 def clean_name(value):
-    name = re.sub(r'\s+', '', value).strip('《》【】「」『』<>：:·-—_#，,。.！!？?')
-    name = re.split(r'第[零一二三四五六七八九十百两\d]+[季集话章]|[Ee][Pp]\.?\d+|合集\d*', name)[0]
+    name = WS_RE.sub('', value).strip('《》【】「」『』<>：:·-—_#，,。.！!？?')
+    name = EP_SPLIT_RE.split(name, 1)[0]
     name = name.strip('：:·-—_')
     if name in {'商城补贴', '原创动画', '漫剧推荐', '视频同款', '工具推荐'}:
         return ''
@@ -125,21 +138,23 @@ def names(item):
     title = item.get('title') or ''
     result = []
     mix = item.get('mix_name')
-    if mix and clean_name(mix):
-        result.append((clean_name(mix), '合集名称'))
-    for value in re.findall(r'[《【「『]([^》】」』\n]{2,40})[》】」』]', title):
+    if mix:
+        cleaned_mix = clean_name(mix)
+        if cleaned_mix:
+            result.append((cleaned_mix, '合集名称'))
+    for value in BRACKET_RE.findall(title):
         name = clean_name(value)
         if name:
             result.append((name, '标题剧名'))
-    prefix = re.split(r'[#@\n]', title)[0]
+    prefix = PREFIX_SPLIT_RE.split(title, 1)[0]
     match = EPISODE.search(prefix)
     if match:
         candidate = clean_name(prefix[:match.start()])
         if candidate:
             result.append((candidate, '分集标题'))
-    for value in re.findall(r'#([^\s#@，,。!！?？|｜]{2,32})', title):
+    for value in TAG_RE.findall(title):
         name = clean_name(value)
-        if name and not re.search(r'喊话|复刻|卡点|同款|唱歌|创作|生成|制作|模型|推荐|补贴|优惠|模仿|原创动画|新星|热门', name, re.I):
+        if name and not NOISE_TAG_RE.search(name):
             result.append((name, '作品标签'))
     return list(dict.fromkeys(result))
 
@@ -182,28 +197,49 @@ def overlay(items, until=None):
     """Overlay each known field; never erase another field with an omitted value."""
     init()
     ids = {str(i.get('id') or i.get('aweme_id') or '') for i in items}
+    ids.discard('')
     if not ids:
         return items
     limit = stamp(until) if until else None
+    small = len(ids) <= 200
+    if small:
+        id_list = sorted(ids)
+        marks = ','.join('?' for _ in id_list)
+        detail_sql = f'SELECT * FROM radar_details WHERE aweme_id IN ({marks})' + (' AND observed_at<?' if limit else '') + ' ORDER BY observed_at'
+        detail_args = (*id_list, limit) if limit else tuple(id_list)
+        event_sql = f'SELECT * FROM video_metric_events WHERE aweme_id IN ({marks})' + (' AND observed_at<?' if limit else '') + ' ORDER BY observed_at,id'
+        event_args = (*id_list, limit) if limit else tuple(id_list)
+        attempt_sql = f"SELECT * FROM radar_attempts WHERE kind='statistics' AND target IN ({marks})" + (' AND created_at<?' if limit else '') + ' ORDER BY created_at'
+        attempt_args = (*id_list, limit) if limit else tuple(id_list)
+    else:
+        detail_sql = 'SELECT * FROM radar_details' + (' WHERE observed_at<?' if limit else '') + ' ORDER BY observed_at'
+        detail_args = (limit,) if limit else ()
+        event_sql = 'SELECT * FROM video_metric_events' + (' WHERE observed_at<?' if limit else '') + ' ORDER BY observed_at,id'
+        event_args = (limit,) if limit else ()
+        attempt_sql = "SELECT * FROM radar_attempts WHERE kind='statistics'" + (' AND created_at<?' if limit else '') + ' ORDER BY created_at'
+        attempt_args = (limit,) if limit else ()
     details = {}
-    for r in store.q('SELECT * FROM radar_details ORDER BY observed_at'):
-        if r['aweme_id'] in ids and (not limit or r['observed_at'] < limit):
+    for r in store.q(detail_sql, detail_args):
+        if small or r['aweme_id'] in ids:
             details[r['aweme_id']] = r
     events = defaultdict(list)
-    for r in store.q('SELECT * FROM video_metric_events ORDER BY observed_at,id'):
-        if r['aweme_id'] in ids and (not limit or r['observed_at'] < limit):
+    for r in store.q(event_sql, event_args):
+        if small or r['aweme_id'] in ids:
             events[r['aweme_id']].append(r)
     attempts = {}
-    for r in store.q("SELECT * FROM radar_attempts WHERE kind='statistics' ORDER BY created_at"):
-        if r['target'] in ids and (not limit or r['created_at'] < limit):
+    for r in store.q(attempt_sql, attempt_args):
+        if small or r['target'] in ids:
             attempts[r['target']] = r
-    pinned = {r['aweme_id'] for r in store.q('SELECT aweme_id FROM radar_pins WHERE enabled=1')}
-    watched = {r['aweme_id'] for r in store.q('SELECT aweme_id FROM radar_auto_watch WHERE expires_at>?', (stamp(),))}
+    pinned = {r[0] for r in store.q_tuples('SELECT aweme_id FROM radar_pins WHERE enabled=1')}
+    watched = {r[0] for r in store.q_tuples('SELECT aweme_id FROM radar_auto_watch WHERE expires_at>?', (stamp(),))}
+    now_dt = at(limit) if limit else d.now()
     for item in items:
         aid = str(item.get('id') or item.get('aweme_id') or '')
-        field_meta = {k: {'source': item.get('source', 'search'), 'scope': 'search_or_board_snapshot',
-                          'observed_at': stamp(item['last_seen'])}
-                      for k in METRICS if item.get(k) is not None and item.get('last_seen')}
+        last_seen = item.get('last_seen')
+        last_seen_stamp = stamp(last_seen) if last_seen else None
+        src = item.get('source', 'search')
+        field_meta = {k: {'source': src, 'scope': 'search_or_board_snapshot', 'observed_at': last_seen_stamp}
+                      for k in METRICS if item.get(k) is not None and last_seen_stamp}
         detail = details.get(aid)
         if detail:
             value = json.loads(detail['value'])
@@ -214,16 +250,18 @@ def overlay(items, until=None):
                     item[key] = value[key]
             item['identity_verified'] = bool(value.get('sec_uid'))
             item['detail_updated_at'] = detail['observed_at']
-        for event in events[aid]:
-            for key in METRICS:
-                if event.get(key) is not None and (key not in field_meta or event['observed_at'] >= field_meta[key]['observed_at']):
-                    item[key] = event[key]
-                    field_meta[key] = {k: event[k] for k in ('source', 'scope', 'observed_at')}
+        item_events = events.get(aid)
+        if item_events:
+            for event in item_events:
+                for key in METRICS:
+                    if event.get(key) is not None and (key not in field_meta or event['observed_at'] >= field_meta[key]['observed_at']):
+                        item[key] = event[key]
+                        field_meta[key] = {k: event[k] for k in ('source', 'scope', 'observed_at')}
         item['metric_fields'] = field_meta
-        item['metrics_updated_at'] = max((v['observed_at'] for v in field_meta.values()), default=item.get('last_seen'))
+        item['metrics_updated_at'] = max((v['observed_at'] for v in field_meta.values()), default=last_seen)
         item['play_updated_at'] = (field_meta.get('play_count') or {}).get('observed_at')
         item['play_scope'] = (field_meta.get('play_count') or {}).get('scope')
-        item['growth'] = growth(events[aid], at(limit) if limit else d.now())
+        item['growth'] = growth(item_events, now_dt) if item_events and len(item_events) >= 2 else None
         item['enrichment'] = 'complete' if item.get('play_count') is not None and detail else 'detail' if detail else 'pending'
         attempt = attempts.get(aid)
         item['last_statistics_attempt'] = attempt
@@ -235,9 +273,10 @@ def overlay(items, until=None):
 
 def works(until=None):
     import discovery_hub as hub
-    hub.backfill()
+    if until is None:
+        return [r for r in hub.decorated_cached('works', False) if creative.matches(r, 'ai')]
     # Use chronological sightings, so a historical report cannot see future titles.
-    rows = hub.decorate(hub.all_rows('works', until=until), until=until)
+    rows = hub.decorate(hub._all_rows_tuples('works', until=until), until=until)
     for row in rows:
         row['creative'] = creative.classify(row)
     return [r for r in rows if creative.matches(r, 'ai')]
@@ -252,32 +291,44 @@ def age_days(item, now=None):
         return None
 
 
-def potential(item, now=None):
-    age = age_days(item, now)
+def potential(item, now=None, item_age=None):
+    age = age_days(item, now) if item_age is None else item_age
     likes = max(0, item.get('digg_count') or 0)
     fans = item.get('fans') or 0
     return math.log1p(likes)*3 + min(4, likes/max(100, fans)) - math.log1p(max(0, age or 0))
 
 
-def groups(items=None, now=None):
-    items = works() if items is None else items
-    now = now or d.now()
+def _compute_groups(items, now):
+    import statistics
+    # Precompute ages and verified-author samples once in O(N) instead of scanning
+    # all items inside every group (which is O(G * N) and stalls the server).
+    ages = {}
+    by_author = defaultdict(list)
+    for item in items:
+        item_age = age_days(item, now)
+        ages[id(item)] = item_age
+        uid = item.get('sec_uid')
+        if uid and item.get('digg_count') is not None and item_age is not None:
+            by_author[uid].append((item['id'], item['digg_count'], item_age))
     # Repeated distinctive tags help identify an unknown series, scoped to an
     # author candidate. A display name alone is never treated as verified ID.
     tags = Counter()
+    item_options = {}
     for item in items:
         author = item.get('sec_uid') or digest([item.get('account_name'), item.get('avatar_url')])
-        for name, evidence in names(item):
+        opts = names(item)
+        item_options[id(item)] = (author, opts)
+        for name, evidence in opts:
             if evidence == '作品标签':
                 tags[(author, name)] += 1
     bucket = defaultdict(list)
     evidence_by = {}
     for item in items:
-        author = item.get('sec_uid') or 'unverified-'+digest([item.get('account_name'), item.get('avatar_url')])
-        options = names(item)
+        raw_author, options = item_options[id(item)]
+        author = item.get('sec_uid') or 'unverified-'+raw_author
         named = next(((n, e) for n, e in options if e != '作品标签'), None)
         if not named:
-            named = next(((n, e) for n, e in options if tags[(author.removeprefix('unverified-'), n)] >= 2), None)
+            named = next(((n, e) for n, e in options if tags[(raw_author, n)] >= 2), None)
         # Recurring characters without a titled series remain creator candidates.
         name, evidence = named or (item.get('account_name') or '待核实作者', '作者创作线索')
         kind, label = content_type(item)
@@ -288,16 +339,19 @@ def groups(items=None, now=None):
     for key, members in bucket.items():
         name, evidence, kind, label = evidence_by[key]
         ordered = sorted(members, key=lambda r: (r.get('published_at') or '', r['id']), reverse=True)
-        recent = [r for r in ordered if age_days(r, now) is not None and 0 <= age_days(r, now) <= 14]
+        recent = [r for r in ordered if ages[id(r)] is not None and 0 <= ages[id(r)] <= 14]
         measured = [r for r in recent if r.get('growth') and r['growth']['status'] == 'measured' and not r['growth']['stale']]
-        best = max(measured, key=lambda r: r['growth']['per_day']) if measured else max(recent or ordered, key=lambda r: potential(r, now))
+        best = max(measured, key=lambda r: r['growth']['per_day']) if measured else max(recent or ordered, key=lambda r: potential(r, now, ages[id(r)]))
         verified = bool(best.get('sec_uid'))
-        best_age = age_days(best, now)
+        best_age = ages[id(best)]
         # Compare only verified authors and roughly similar publishing ages.
-        baseline = [r['digg_count'] for r in items if verified and r.get('sec_uid') == best['sec_uid'] and
-                    r['id'] != best['id'] and r.get('digg_count') is not None and best_age is not None and
-                    age_days(r, now) is not None and abs(age_days(r, now)-best_age) <= max(3, best_age*.5)]
-        import statistics
+        if verified and best_age is not None:
+            span = max(3, best_age*.5)
+            best_id = best['id']
+            baseline = [digg for aid, digg, item_age in by_author.get(best['sec_uid'], ())
+                        if aid != best_id and abs(item_age-best_age) <= span]
+        else:
+            baseline = []
         median_likes = statistics.median(baseline) if len(baseline) >= 3 else None
         result.append({'id': key, 'name': name, 'evidence': evidence, 'kind': kind, 'kind_label': label,
                        'identity_verified': verified, 'sec_uid': best.get('sec_uid'), 'account_name': best.get('account_name'),
@@ -311,9 +365,29 @@ def groups(items=None, now=None):
                        'breakout_multiple': round((best.get('digg_count') or 0)/median_likes, 2) if median_likes else None,
                        'state': 'rising' if measured and any(r['growth']['delta'] > 0 for r in measured) else 'baseline' if recent and any(r.get('play_count') is not None for r in recent) else 'candidate' if recent else 'classic',
                        'representative': best, 'latest': ordered[:3], 'member_ids': [r['id'] for r in ordered],
-                       'score': potential(best, now), 'account_monitor': best.get('account_monitor')})
+                       'score': potential(best, now, best_age), 'account_monitor': best.get('account_monitor')})
     return sorted(result, key=lambda r: (r['state'] != 'classic', r['peak_daily_growth'] is not None,
                                          r['peak_daily_growth'] or 0, r['state'] == 'baseline', r['score']), reverse=True)
+
+
+def groups(items=None, now=None):
+    global _GROUPS_CACHE
+    if items is None and now is None:
+        import discovery_hub as hub
+        hub.backfill()
+        current_now = d.now()
+        token = (hub.cache_version(), media_cache.cache_token(), current_now.strftime('%Y-%m-%dT%H:%M'))
+        cached = _GROUPS_CACHE
+        if cached and cached[0] == token:
+            return [dict(r) for r in cached[1]]
+        with _GROUPS_LOCK:
+            cached = _GROUPS_CACHE
+            if cached and cached[0] == token:
+                return [dict(r) for r in cached[1]]
+            computed = _compute_groups(works(), current_now)
+            _GROUPS_CACHE = (token, computed)
+            return [dict(r) for r in computed]
+    return _compute_groups(works() if items is None else items, now or d.now())
 
 
 def library(data=None):
@@ -338,11 +412,12 @@ def library(data=None):
     return {'items': rows[(page-1)*size:page*size], 'total': total, 'page': page, 'page_size': size}
 
 
-def keyword_pool(items, cfg):
+def keyword_pool(items, cfg, grouped=None):
     pool = [{'keyword': k, 'origin': '方向词'} for k in cfg['keywords']]
     if cfg['expand_keywords']:
         # Only repeat evidence from at least two works, not every stray hashtag.
-        candidates = [g for g in groups(items) if g['works'] >= 2 and g['recent_works'] and
+        all_groups = groups(items) if grouped is None else grouped
+        candidates = [g for g in all_groups if g['works'] >= 2 and g['recent_works'] and
                       (g['evidence'] in {'合集名称', '标题剧名', '分集标题'} or
                        g['evidence'] == '作品标签' and clean_name(g['name']) == clean_name(g['account_name'] or '')) and
                       g['kind'] != 'commentary']
@@ -374,32 +449,34 @@ def targets(items, cfg, manual_ids=None):
     if manual_ids is not None:
         lookup = {r['id']: r for r in items}
         return [lookup[k] for k in manual_ids if k in lookup]
-    pins = {r['aweme_id'] for r in store.q('SELECT aweme_id FROM radar_pins WHERE enabled=1')}
-    retained = {r['aweme_id']: r['added_at'] for r in store.q('SELECT * FROM radar_auto_watch WHERE expires_at>?', (stamp(),))}
-    eligible = [r for r in items if (r['id'] in pins or age_days(r) is not None and 0 <= age_days(r) <= cfg['recent_days']) and content_type(r)[0] != 'commentary']
-    ordered = sorted(eligible, key=lambda r: (r['id'] in pins, r['id'] in retained, potential(r)), reverse=True)
-    selected, per_author = [], Counter()
+    now = d.now()
+    pins = {r[0] for r in store.q_tuples('SELECT aweme_id FROM radar_pins WHERE enabled=1')}
+    retained = {r[0]: r[1] for r in store.q_tuples('SELECT aweme_id,added_at FROM radar_auto_watch WHERE expires_at>?', (stamp(),))}
+    ages = {id(r): age_days(r, now) for r in items}
+    eligible = [r for r in items if (r['id'] in pins or ages[id(r)] is not None and 0 <= ages[id(r)] <= cfg['recent_days']) and content_type(r)[0] != 'commentary']
+    ordered = sorted(eligible, key=lambda r: (r['id'] in pins, r['id'] in retained, potential(r, now, ages[id(r)])), reverse=True)
+    selected, selected_ids, per_author = [], set(), Counter()
     for row in sorted(eligible, key=lambda r: (r['id'] not in pins, retained.get(r['id'], 'z'))):
         if row['id'] not in pins:
             continue
-        selected.append(row)
+        selected.append(row); selected_ids.add(row['id'])
         per_author[row.get('sec_uid') or (row.get('account_name'), row.get('avatar_url'))] += 1
         if len(selected) >= cfg['watch_limit']:
             return selected
     # Round-robin lanes avoid one search's 1,000 cat videos taking every slot.
     for _ in range(cfg['watch_limit']):
         for lane in [l['id'] for l in creative.LANES]:
-            candidate = next((r for r in ordered if r not in selected and lane in r['creative']['lanes'] and
+            candidate = next((r for r in ordered if r['id'] not in selected_ids and lane in r['creative']['lanes'] and
                               per_author[r.get('sec_uid') or (r.get('account_name'), r.get('avatar_url'))] < 2), None)
             if candidate:
-                selected.append(candidate)
+                selected.append(candidate); selected_ids.add(candidate['id'])
                 per_author[candidate.get('sec_uid') or (candidate.get('account_name'), candidate.get('avatar_url'))] += 1
             if len(selected) >= cfg['watch_limit']:
                 return selected
     for candidate in ordered:
         author = candidate.get('sec_uid') or (candidate.get('account_name'), candidate.get('avatar_url'))
-        if candidate not in selected and per_author[author] < 2:
-            selected.append(candidate); per_author[author] += 1
+        if candidate['id'] not in selected_ids and per_author[author] < 2:
+            selected.append(candidate); selected_ids.add(candidate['id']); per_author[author] += 1
         if len(selected) >= cfg['watch_limit']:
             break
     return selected
@@ -630,8 +707,22 @@ def tick(now=None):
     return None
 
 
+def summary():
+    """Lightweight status for the discovery topbar badge without scanning all works."""
+    cfg = config()
+    next_at = None
+    if cfg['enabled'] and cfg['enabled_at']:
+        start = at(cfg['enabled_at']); seconds = cfg['interval_hours']*3600
+        elapsed = max(0, (d.now()-start).total_seconds())
+        next_at = (start+timedelta(seconds=(int(elapsed//seconds)+1)*seconds)).isoformat()
+    return {'enabled': cfg['enabled'], 'next_at': next_at, 'today_calls': usage(),
+            'daily_calls': cfg['daily_calls'], 'global_today_calls': tikhub.usage(),
+            'global_daily_limit': playback.settings()['daily_call_limit'],
+            'pending_jobs': len(pending_jobs())}
+
+
 def status():
-    cfg = config(); rows = works()
+    cfg = config(); rows = works(); grouped = groups()
     last = store.q('SELECT * FROM radar_attempts ORDER BY created_at DESC LIMIT 30')
     next_at = None
     if cfg['enabled'] and cfg['enabled_at']:
@@ -639,7 +730,7 @@ def status():
         elapsed = max(0, (d.now()-start).total_seconds())
         next_at = (start+timedelta(seconds=(int(elapsed//seconds)+1)*seconds)).isoformat()
     return {'settings': cfg, 'today_calls': usage(), 'global_today_calls': tikhub.usage(), 'next_at': next_at,
-            'keywords': keyword_pool(rows, cfg), 'targets': targets(rows, cfg), 'attempts': last,
+            'keywords': keyword_pool(rows, cfg, grouped=grouped), 'targets': targets(rows, cfg), 'attempts': last,
             'jobs': pending_jobs(), 'recent_slots': store.q('SELECT * FROM radar_slots ORDER BY rowid DESC LIMIT 8')}
 
 
@@ -653,15 +744,15 @@ def pin(data):
 
 
 def balanced_groups(rows, limit):
-    selected = []
+    selected, selected_ids = [], set()
     for _ in range(limit):
         for lane in creative.LANES:
-            group = next((g for g in rows if g not in selected and lane['id'] in g['lanes']), None)
+            group = next((g for g in rows if g['id'] not in selected_ids and lane['id'] in g['lanes']), None)
             if group:
-                selected.append(group)
+                selected.append(group); selected_ids.add(group['id'])
             if len(selected) >= limit:
                 return selected
-    return (selected+[g for g in rows if g not in selected])[:limit]
+    return (selected+[g for g in rows if g['id'] not in selected_ids])[:limit]
 
 
 def report(start, end):

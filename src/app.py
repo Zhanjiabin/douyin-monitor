@@ -1,4 +1,5 @@
 """Single-instance web application; server deployments use login and a reverse proxy."""
+import gzip
 import json
 import mimetypes
 import os
@@ -166,16 +167,25 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
-    def _json(self, obj, code=200, headers=None):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    def _write_compressed(self, body, content_type, code=200, headers=None):
+        accept = (self.headers.get("Accept-Encoding") or "").lower()
+        use_gzip = "gzip" in accept and len(body) >= 1024
+        payload = gzip.compress(body, compresslevel=5) if use_gzip else body
         self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Type", content_type)
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(payload)
+
+    def _json(self, obj, code=200, headers=None):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._write_compressed(body, "application/json; charset=utf-8", code=code, headers=headers)
 
     def _body(self):
         try:
@@ -195,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
         if p.suffix in (".html", ".js", ".css"):
             ctype += "; charset=utf-8"
         data = p.read_bytes()
+        if p.suffix in (".html", ".js", ".css", ".svg", ".json"):
+            return self._write_compressed(data, ctype)
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -248,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json(ip_radar.library(json.loads(args.get('query', ['{}'])[0])))
                     if path.endswith('/status'):
                         return self._json(ip_radar.status())
+                    if path.endswith('/summary'):
+                        return self._json(ip_radar.summary())
                     if path.endswith('/group'):
                         return self._json(ip_radar.group_detail(args.get('id', [''])[0]))
                 except (ValueError, TypeError) as exc:
@@ -790,6 +804,16 @@ def serve(port=None, open_browser=True):
         "",
     ])
     print(banner, flush=True)
+    def _warmup_discovery():
+        try:
+            import discovery_hub as hub
+            import ip_radar
+            hub.decorated_cached('works', False)
+            ip_radar.groups()
+        except Exception:
+            pass
+    threading.Thread(target=_warmup_discovery, daemon=True, name="discovery-warmup").start()
+
     if open_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     try:

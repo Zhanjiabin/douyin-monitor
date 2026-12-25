@@ -2,20 +2,24 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><script src="/theme.js"></script><meta name="viewport" content="width=device-width,initial-scale=1"><title>发现 · 暖暖影视</title><link rel="stylesheet" href="/screen.css"><link rel="stylesheet" href="/shell.css"><link rel="stylesheet" href="/product.css"><link rel="stylesheet" href="/discovery.css"><link rel="stylesheet" href="/discovery-hub.css"><link rel="stylesheet" href="/ip-radar.css"><link rel="stylesheet" href="/theme.css"></head>
 <body data-app="discovery" class="discovery-hub"><aside class="sidebar"></aside><div class="shell">
-<header class="topbar"><div class="topbar-title"><b>发现</b></div><div class="hub-header-actions"><span id="hubLastUpdated"></span><button class="btn" id="hubAutomation">监测计划</button><button class="btn" id="hubFind">定向搜索</button><button class="btn primary" data-radar-run>发现与追踪</button></div></header>
+<header class="topbar"><div class="topbar-title"><b>发现</b></div><div class="hub-header-actions"><span id="hubLastUpdated"></span><button class="btn" id="hubAutomation">监测计划</button><button class="btn" id="hubFind">定向搜索</button><button class="btn hub-run-btn" data-radar-run title="预览并执行一轮 AI 关键词发现与作品补采（消耗 TikHub 额度，需二次确认）">发现与追踪</button></div></header>
 <main class="hub-main">
 <nav class="hub-tabs" aria-label="发现导航"><a href="#library" data-hub-view="library">AI 作品</a><a href="#references" data-hub-view="references">IP 雷达</a><a href="#reports" data-hub-view="reports">内容报告</a><a class="hub-advanced" href="/discover/advanced">综合榜单</a></nav>
 <form id="hubFilters" class="hub-filters">
 <input name="keyword" aria-label="关键词" placeholder="搜索标题、作者、作品 ID" maxlength="120">
 <select name="focus" aria-label="创作方向"><option value="ai">全部 AI 方向</option><option value="comic">AI 漫剧</option><option value="drama">AI 短剧</option><option value="pet">AI 萌宠 IP</option><option value="cinema">AI 大片</option><option value="all">全部已存内容</option></select>
 <select name="data_status" aria-label="数据状态"><option value="all">全部作品</option><option value="available">有播放数据</option><option value="pending">待补采作品</option><option value="watching">重点追踪作品</option></select>
-<select name="source" aria-label="榜单来源"><option value="">全部榜单</option></select>
-<select name="category" aria-label="采集分类"><option value="">全部采集分类</option></select>
+<select name="source" aria-label="榜单来源" hidden><option value="">全部榜单</option></select>
+<select name="category" aria-label="采集分类" hidden><option value="">全部采集分类</option></select>
 <select name="days" aria-label="发布时间"><option value="0">全部发布时间</option><option value="1">近一天发布</option><option value="7">近七天发布</option><option value="14">近十四天发布</option><option value="30">近三十天发布</option></select>
 <select name="sort" aria-label="排序"><option value="quality">补采优先</option><option value="new">最新发布</option><option value="seen">最近收录</option><option value="video_plays">作品播放</option><option value="likes">点赞</option><option value="comments">评论</option><option value="saves">收藏</option><option value="shares">分享</option><option value="updated">数据更新</option><option value="fans">粉丝</option><option value="author">作者</option><option value="title">标题</option><option value="plays">榜单窗口播放</option><option value="rank">榜内排名</option><option value="rising">排名上升</option><option value="heat">热度</option></select>
 <button class="btn primary" type="submit">搜索</button><button class="btn" type="reset">重置</button>
 </form>
 <section id="hubLibraryView">
+<div class="hub-quickbar" id="hubQuickbar" aria-label="快捷筛选">
+<div class="hub-pills"><button type="button" class="hub-pill active" data-quick-focus="ai">全部 AI</button><button type="button" class="hub-pill" data-quick-focus="comic">AI 漫剧</button><button type="button" class="hub-pill" data-quick-focus="drama">AI 短剧</button><button type="button" class="hub-pill" data-quick-focus="pet">AI 萌宠</button><button type="button" class="hub-pill" data-quick-focus="cinema">AI 大片</button><span class="hub-pill-sep" aria-hidden="true"></span><button type="button" class="hub-pill" data-quick-status="available">有播放</button><button type="button" class="hub-pill" data-quick-days="7">近 7 天</button><button type="button" class="hub-pill" data-quick-status="watching">重点追踪</button></div>
+<span class="hub-summary" id="hubSummary"></span>
+</div>
 <div class="hub-toolbar"><div><button class="btn primary" id="hubEnrich" disabled>更新选中数据</button><button class="btn" id="hubMonitor" disabled>监控作品</button><a class="btn" id="hubExport" href="#">导出表格</a><button class="btn" id="hubDensity" aria-pressed="false">紧凑显示</button></div><span id="hubFeedback" role="status"></span></div>
 <div id="hubQuote" hidden></div>
 <div class="hub-table-panel"><div class="hub-table-scroll"><table id="hubTable"><thead></thead><tbody></tbody></table></div><div id="hubPager"></div></div>

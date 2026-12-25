@@ -94,7 +94,7 @@ def ai_summary(niche, stage, content_format, frequency):
     except Exception as exc:
         return {"configured":True,"error":str(exc)[:300]}
 
-def init_account_tables():
+def _ensure_account_schema():
     store.x("CREATE TABLE IF NOT EXISTS tracked_accounts (sec_uid TEXT PRIMARY KEY, profile_url TEXT NOT NULL, nickname TEXT, note TEXT DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT, last_scan_at TEXT, last_error TEXT)")
     with store._LOCK:
         if "role" not in {r["name"] for r in store.q("PRAGMA table_info(tracked_accounts)")}:
@@ -115,7 +115,13 @@ def init_account_tables():
             for column, kind in columns.items():
                 if column not in existing:
                     store.x(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
-        # Older versions put optional playback warnings in the account failure field.
+
+
+def init_account_tables():
+    store.ensure_once("intelligence.accounts", _ensure_account_schema)
+    # Older versions put optional playback warnings in the account failure field.
+    # Only acquire a write transaction if any legacy row actually needs migration.
+    if store.q("SELECT 1 FROM tracked_accounts WHERE last_error LIKE '作品已发现；%' LIMIT 1"):
         store.x("UPDATE tracked_accounts SET playback_warning=last_error,last_error=NULL WHERE last_error LIKE '作品已发现；%'")
 
 

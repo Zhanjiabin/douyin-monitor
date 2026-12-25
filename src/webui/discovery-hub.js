@@ -2,18 +2,35 @@
   'use strict';
   const G=Guanchao,A=GuanchaoAudience,{esc,fmt,api}=G,$=s=>document.querySelector(s);
   const endpoint='/api/discovery/hub/', form=$('#hubFilters'), main=$('.hub-main');
-  let catalog,focusCatalog,view='library',applied={},rows=[],total=0,page=0,size=20,dirty=false,loading=0,selected=new Set(),report=null,reportList=[],resetting=false;
+  let catalog,focusCatalog,view='library',applied={},rows=[],total=0,page=0,size=20,dirty=false,loading=0,selected=new Set(),report=null,reportList=[],resetting=false,activeAbort=null;
   const sourceTitle=id=>catalog.sources.find(s=>s.id===id)?.title||id;
   const time=v=>v?String(v).slice(0,16).replace('T',' '):'—';
   const day=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
-  const image=(url,cls='')=>url?`<img class="${cls}" src="${esc(url)}" loading="lazy" alt="" referrerpolicy="no-referrer">`:`<span class="hub-cover-empty ${cls}">影</span>`;
+  const image=(url,cls='')=>url?`<img class="${cls}" src="${esc(url)}" loading="lazy" alt="" referrerpolicy="no-referrer" data-fallback="cover">`:`<span class="hub-cover-empty ${cls}">影</span>`;
+  const avatarImg=url=>url?`<img src="${esc(url)}" loading="lazy" alt="" referrerpolicy="no-referrer" data-fallback="avatar">`:'';
   const duration=n=>n==null?'':Math.floor(n/60)+':'+String(Math.round(n)%60).padStart(2,'0');
   const pct=n=>n==null?'—':(n*100).toFixed(n<.001?3:2)+'%';
   const saved={};try{Object.assign(saved,JSON.parse(sessionStorage.getItem('gc-hub-radar-v2')||'{}'));}catch{}
   function values(){return {...Object.fromEntries(new FormData(form)),kind:view==='pulse'?'hot':'works'};}
   function persist(){if(['library','pulse'].includes(view)&&Object.keys(applied).length){saved[view]={draft:values(),applied:{...applied},size};sessionStorage.setItem('gc-hub-radar-v2',JSON.stringify(saved));}}
   function defaults(){for(const key of ['keyword','source','category'])form.elements[key].value='';form.elements.focus.value='ai';form.elements.data_status.value='all';form.elements.days.value='14';form.elements.sort.value=view==='pulse'?'rank':'quality';}
-  function setDirty(){dirty=true;persist();$('#hubFeedback').textContent='条件已修改，点击搜索后生效';A.invalidateQuote($('#hubQuote'));}
+  function syncQuickbar(){
+    const bar=$('#hubQuickbar');if(!bar)return;
+    const isWorks=view!=='pulse';bar.hidden=!isWorks;if(!isWorks)return;
+    const focus=form.elements.focus.value,status=form.elements.data_status.value,days=form.elements.days.value;
+    bar.querySelectorAll('[data-quick-focus]').forEach(b=>b.classList.toggle('active',b.dataset.quickFocus===focus));
+    bar.querySelectorAll('[data-quick-status]').forEach(b=>b.classList.toggle('active',b.dataset.quickStatus===status));
+    bar.querySelectorAll('[data-quick-days]').forEach(b=>b.classList.toggle('active',b.dataset.quickDays===days));
+  }
+  function setDirty(){dirty=true;persist();syncQuickbar();$('#hubFeedback').textContent='条件已修改，按回车或点击搜索生效';A.invalidateQuote($('#hubQuote'));}
+  document.addEventListener('error',e=>{
+    const img=e.target;if(!(img instanceof HTMLImageElement))return;
+    if(img.dataset.fallback==='avatar'){img.remove();return;}
+    if(img.dataset.fallback==='cover'||img.closest('.hub-work,.radar-samples,.hub-detail-top')){
+      const span=document.createElement('span');span.className=img.classList.contains('hub-detail-cover')?'hub-cover-empty hub-detail-cover':'hub-cover-empty';span.textContent='影';
+      img.replaceWith(span);
+    }
+  },true);
   function badges(r,rank=true){return (r.creative?.labels||[]).map(label=>`<span class="hub-tag green">${esc(label)}</span>`).join('')+(r.boards||[]).map(b=>`<span class="hub-tag">${esc(b.title)}${rank&&b.rank!=null?' #'+fmt(b.rank):''}</span>`).join('');}
   function change(r){const n=r.comparison?.rank_change;return n==null?'<small>待积累对照</small>':`<small class="${n>0?'hub-up':n<0?'hub-down':'hub-muted'}">${n>0?'↑ '+n:n<0?'↓ '+Math.abs(n):'持平'}</small>`;}
   function spark(trend){
@@ -58,16 +75,25 @@
     const metric=(key,extra='')=>`<td class="hub-metric-cell ${extra}" title="${esc(r.metric_fields?.[key]?G.timestamp(r.metric_fields[key].observed_at)+' · '+r.metric_fields[key].source:'')}">${G.metricNumber(r[key])}</td>`;
     return `<tr class="${selected.has(r.id)?'is-selected':''}"><td class="hub-check"><input type="checkbox" data-hub-select="${esc(r.id)}" aria-label="选择作品 ${esc(r.title)}" ${selected.has(r.id)?'checked':''}></td>
       <td><div class="hub-work">${image(r.cover_path||r.cover_url)}<div><button class="hub-work-title" data-hub-detail="${esc(r.id)}" data-kind="works">${esc(r.title)}</button><div class="hub-caption">${time(r.published_at)} 发布 ${duration(r.duration)}</div><div class="hub-tags">${(r.creative?.labels||[]).map(label=>`<span class="hub-tag green">${esc(label)}</span>`).join('')}</div></div></div></td>
-      <td class="hub-author-cell">${r.sec_uid?`<a class="hub-author" href="https://www.douyin.com/user/${encodeURIComponent(r.sec_uid)}" target="_blank" rel="noreferrer">${r.avatar_path||r.avatar_url?image(r.avatar_path||r.avatar_url):''}${esc(r.account_name||'作者主页')} ↗</a>`:`<span class="hub-author">${esc(r.account_name||'—')}</span>`}<small>${r.fans==null?'':fmt(r.fans)+' 粉丝'}</small>${accountButton(r)}</td>
+      <td class="hub-author-cell">${r.sec_uid?`<a class="hub-author" href="https://www.douyin.com/user/${encodeURIComponent(r.sec_uid)}" target="_blank" rel="noreferrer">${avatarImg(r.avatar_path||r.avatar_url)}${esc(r.account_name||'作者主页')} ↗</a>`:`<span class="hub-author">${esc(r.account_name||'—')}</span>`}<small>${r.fans==null?'':fmt(r.fans)+' 粉丝'}</small>${accountButton(r)}</td>
       <td class="hub-metric-cell hub-play">${G.metricNumber(r.play_count)}${r.play_count==null?`<small title="${esc(r.last_statistics_attempt?.error||'')}">${playStates[r.play_status]||'待补采'}</small>`:r.play_scope==='organic'?'<small>自然播放</small>':''}${r.growth?.status==='measured'&&!r.growth.stale?`<small class="hub-up">日均 +${fmt(r.growth.per_day)}</small>`:''}</td>
       ${metric('digg_count')}${metric('comment_count')}${metric('collect_count')}${metric('share_count')}
       <td class="hub-time">${time(r.metrics_updated_at||r.last_seen).replace(' ','<br>')}</td><td><div class="hub-actions"><button class="text-link" data-radar-enrich="${esc(r.id)}">更新数据</button><button class="text-link" data-hub-detail="${esc(r.id)}" data-kind="works">明细</button><button class="text-link" data-inline-action="download" data-aid="${esc(r.id)}">下载</button><a class="text-link" href="${esc(r.url)}" target="_blank" rel="noreferrer">原视频 ↗</a></div></td></tr>`;
   }
   function hotRow(r){return `<tr><td class="hub-number">${fmt(r.rank)}${change(r)}</td><td><button class="hub-hot-title" data-hub-detail="${esc(r.id)}" data-kind="hot">${esc(r.title)}</button><div class="hub-tags"><span class="hub-tag">${esc(sourceTitle(r.source))}</span>${r.category?`<span class="hub-tag">${esc(r.category)}</span>`:''}${r.allow_publish===false?'<span class="hub-tag">仅观察</span>':''}</div></td><td class="hub-number">${fmt(r.heat)}<small>${r.comparison?.heat_percent!=null?(r.comparison.heat_percent>0?'+':'')+r.comparison.heat_percent+'%':'待积累对照'}</small></td><td>${spark(r.trend)}</td><td class="hub-number">${fmt(r.publish_count)}</td><td class="hub-time">首次 ${time(r.first_seen).slice(5)}<br>最近 ${time(r.last_seen).slice(5)}</td><td><div class="hub-actions"><button class="text-link" data-hub-detail="${esc(r.id)}" data-kind="hot">明细与趋势</button><button class="text-link" data-hub-use="${esc(r.title)}">用于搜索</button><a class="text-link" href="https://www.douyin.com/search/${encodeURIComponent(r.title)}" target="_blank" rel="noreferrer">抖音搜索 ↗</a></div></td></tr>`;}
-  function render(){
+  function renderHeader(){
     const works=view!=='pulse',table=$('#hubTable');
     const th=(label,key,cls='')=>`<th class="${cls}" aria-sort="${applied.sort===key?(applied.direction==='asc'?'ascending':'descending'):'none'}"><button class="hub-sort-button ${applied.sort===key?'active':''}" data-hub-sort="${key}">${label} ${applied.sort===key?(applied.direction==='asc'?'↑':'↓'):'↕'}</button></th>`;
     table.querySelector('thead').innerHTML=works?`<tr><th class="hub-check"><input type="checkbox" id="hubSelectVisible" aria-label="选择当前页"></th>${th('作品 / 发布时间','new','hub-name-cell')}${th('作者 / 粉丝','author','hub-author-cell')}${th('播放','video_plays','hub-number')}${th('点赞','likes','hub-number')}${th('评论','comments','hub-number')}${th('收藏','saves','hub-number')}${th('分享','shares','hub-number')}${th('数据更新','updated','hub-time-cell')}<th class="hub-operation-cell">操作</th></tr>`:'<tr><th style="width:80px" class="hub-number">榜内序位</th><th style="width:36%">热点 / 来源</th><th class="hub-number">热度</th><th style="width:120px">返回趋势</th><th class="hub-number">参与作品</th><th style="width:150px">收录时间</th><th style="width:170px">操作</th></tr>';
+  }
+  function renderSkeleton(){
+    const works=view!=='pulse',table=$('#hubTable');renderHeader();
+    const row=works?'<tr class="hub-skeleton-row" aria-hidden="true"><td></td><td><div class="hub-work"><span class="hub-cover-empty hub-skeleton-box"></span><div class="hub-skeleton-lines"><span class="hub-skeleton-bar" style="width:82%"></span><span class="hub-skeleton-bar" style="width:48%"></span></div></div></td><td><span class="hub-skeleton-bar" style="width:70%"></span></td><td><span class="hub-skeleton-bar" style="width:65%"></span></td><td><span class="hub-skeleton-bar" style="width:55%"></span></td><td><span class="hub-skeleton-bar" style="width:50%"></span></td><td><span class="hub-skeleton-bar" style="width:50%"></span></td><td><span class="hub-skeleton-bar" style="width:50%"></span></td><td><span class="hub-skeleton-bar" style="width:68%"></span></td><td><span class="hub-skeleton-bar" style="width:60%"></span></td></tr>':'<tr class="hub-skeleton-row" aria-hidden="true"><td><span class="hub-skeleton-bar" style="width:36px"></span></td><td><span class="hub-skeleton-bar" style="width:76%"></span></td><td><span class="hub-skeleton-bar" style="width:58%"></span></td><td><span class="hub-skeleton-bar" style="width:86px"></span></td><td><span class="hub-skeleton-bar" style="width:52%"></span></td><td><span class="hub-skeleton-bar" style="width:72%"></span></td><td><span class="hub-skeleton-bar" style="width:64%"></span></td></tr>';
+    table.querySelector('tbody').innerHTML=row.repeat(6);
+  }
+  function render(){
+    const works=view!=='pulse',table=$('#hubTable');
+    renderHeader();
     table.querySelector('tbody').innerHTML=rows.map(works?workRow:hotRow).join('')||`<tr><td colspan="${works?10:7}"><div class="hub-empty">没有符合条件的已存内容。<br><button class="btn" data-creative-find>定向找作品</button></div></td></tr>`;
     G.pagination($('#hubPager'),{total,page,pageSize:size,unit:works?'条作品':'条热点',onChange:(p,s)=>{page=p;size=s;load();$('.hub-table-scroll').scrollTop=0;}});
     const select=$('#hubSelectVisible');if(select){select.checked=!!rows.length&&rows.every(r=>selected.has(r.id));select.onchange=()=>{if(select.checked&&new Set([...selected,...rows.map(r=>r.id)]).size>20){$('#hubError').textContent='每次最多选择 20 条作品加入监控';select.checked=false;return;}rows.forEach(r=>select.checked?selected.add(r.id):selected.delete(r.id));render();};}
@@ -75,16 +101,29 @@
     $('#hubMonitor').hidden=!works;$('#hubMonitor').disabled=!selected.size;$('#hubMonitor').textContent=selected.size?'监控作品 ('+selected.size+')':'监控作品';
   }
   async function load(){
-    const token=++loading;persist();$('#hubError').textContent='';
-    try{const query={...applied,page:page+1,page_size:size};const data=await api(endpoint+'library?query='+encodeURIComponent(JSON.stringify(query)));if(token!==loading)return;rows=data.items;rememberAccounts(rows);total=data.total;page=data.page-1;
+    const token=++loading;persist();syncQuickbar();$('#hubError').textContent='';
+    if(activeAbort)activeAbort.abort();
+    activeAbort=new AbortController();
+    const signal=activeAbort.signal;
+    $('#hubFeedback').textContent='正在读取已保存数据…';
+    renderSkeleton();
+    try{const query={...applied,page:page+1,page_size:size};const data=await api(endpoint+'library?query='+encodeURIComponent(JSON.stringify(query)),undefined,{signal});if(token!==loading)return;rows=data.items;rememberAccounts(rows);total=data.total;page=data.page-1;
       $('#hubLastUpdated').textContent=data.last_updated?'最近采集 '+time(data.last_updated):'';
-      $('#hubFeedback').textContent=dirty?'条件已修改，点击搜索后生效':'已保存的数据 · 搜索和翻页不调用接口';
+      $('#hubFeedback').textContent=dirty?'条件已修改，按回车或点击搜索生效':'已保存的数据 · 筛选和翻页不调用付费接口';
+      const summaryEl=$('#hubSummary'),s=data.summary;
+      if(summaryEl)summaryEl.textContent=view!=='pulse'&&s?`共 ${fmt(s.total)} 条 · 有播放 ${fmt(s.with_plays)} · 待补采 ${fmt(s.pending_plays)}`:s?`共 ${fmt(s.total)} 条热点`:'';
       $('#hubExport').href=endpoint+'export?query='+encodeURIComponent(JSON.stringify(applied));render();
-    }catch(e){if(token===loading)$('#hubError').textContent=e.message;}
+    }catch(e){
+      if(e.name==='AbortError'||token!==loading)return;
+      $('#hubError').textContent=e.message;$('#hubFeedback').textContent='读取失败';
+      const cols=view!=='pulse'?10:7;
+      $('#hubTable tbody').innerHTML=`<tr><td colspan="${cols}"><div class="hub-empty hub-error-box"><p>加载失败：${esc(e.message)}</p><button type="button" class="btn" data-hub-retry>重新加载</button></div></td></tr>`;
+    }
   }
-  function search(){applied=values();dirty=false;page=0;selected.clear();A.invalidateQuote($('#hubQuote'));load();}
+  function search(){applied=values();dirty=false;page=0;selected.clear();A.invalidateQuote($('#hubQuote'));syncQuickbar();load();}
   async function selectView(){
-    persist();++loading;const hash=location.hash.slice(1);view=['pulse','reports','references'].includes(hash)?hash:'library';
+    persist();++loading;if(activeAbort){activeAbort.abort();activeAbort=null;}
+    const hash=location.hash.slice(1);view=['pulse','reports','references'].includes(hash)?hash:'library';
     document.querySelectorAll('[data-hub-view]').forEach(a=>{const active=a.dataset.hubView===view;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
     form.hidden=['reports','references'].includes(view);$('#hubLibraryView').hidden=form.hidden;$('#hubReportsView').hidden=view!=='reports';$('#hubReferencesView').hidden=view!=='references';$('#hubError').textContent='';
     if(view==='reports'){await loadReportList();return;}
@@ -92,9 +131,18 @@
     const section=view==='pulse'?'hot':'works';form.elements.source.innerHTML='<option value="">全部榜单</option>'+catalog.sources.filter(s=>s.section===section&&!['native','native_hot'].includes(s.id)).map(s=>`<option value="${s.id}">${esc(s.title)}</option>`).join('');
     defaults();const old=saved[view];if(old?.draft)for(const [k,v] of Object.entries(old.draft))if(form.elements[k])form.elements[k].value=v;
     form.elements.days.hidden=view==='pulse';form.elements.source.hidden=view!=='pulse';form.elements.data_status.hidden=view==='pulse';form.elements.category.hidden=true;form.elements.keyword.placeholder=view==='pulse'?'搜索已收录的热点':'搜索标题、作者、作品 ID';
-    applied=old?.applied||values();dirty=!!old&&JSON.stringify(values())!==JSON.stringify({...values(),...applied});page=0;size=old?.size||20;selected.clear();$('#hubFeedback').textContent=dirty?'条件已修改，点击搜索后生效':'读取已保存数据…';await load();
+    applied=old?.applied||values();const draft=values();dirty=!!old&&Object.keys(draft).some(k=>String(draft[k]??'')!==String(applied[k]??''));page=0;size=old?.size||20;selected.clear();syncQuickbar();await load();
   }
-  form.onsubmit=e=>{e.preventDefault();search();};form.onreset=e=>{if(resetting)return;e.preventDefault();defaults();search();};form.addEventListener('input',setDirty);form.addEventListener('change',setDirty);
+  form.onsubmit=e=>{e.preventDefault();search();};form.onreset=e=>{if(resetting)return;e.preventDefault();defaults();search();};
+  form.addEventListener('input',e=>{if(e.target.matches('input'))setDirty();});
+  form.addEventListener('change',e=>{if(e.target.matches('select'))search();});
+  $('#hubQuickbar')?.addEventListener('click',e=>{
+    const b=e.target.closest('button');if(!b)return;
+    if(b.dataset.quickFocus){form.elements.focus.value=b.dataset.quickFocus;search();}
+    else if(b.dataset.quickStatus){const cur=form.elements.data_status.value;form.elements.data_status.value=cur===b.dataset.quickStatus?'all':b.dataset.quickStatus;search();}
+    else if(b.dataset.quickDays){const cur=form.elements.days.value;form.elements.days.value=cur===b.dataset.quickDays?'14':b.dataset.quickDays;search();}
+  });
+  document.addEventListener('click',e=>{if(e.target.closest('[data-hub-retry]'))load();});
   $('#hubDensity').onclick=e=>{const compact=main.classList.toggle('hub-compact');e.currentTarget.textContent=compact?'标准显示':'紧凑显示';e.currentTarget.setAttribute('aria-pressed',String(compact));};
   $('#hubTable').addEventListener('change',e=>{if(e.target.dataset.hubSelect){if(e.target.checked&&selected.size>=20){e.target.checked=false;$('#hubError').textContent='每次最多选择 20 条作品';return;}e.target.checked?selected.add(e.target.dataset.hubSelect):selected.delete(e.target.dataset.hubSelect);render();}});
   $('#hubMonitor').onclick=()=>A.runInline($('#hubQuote'),{source:'monitor',aweme_ids:[...selected]},{onComplete:()=>{selected.clear();render();$('#hubFeedback').textContent='已加入工作台监控。';}});
@@ -148,7 +196,17 @@
     if(view==='library'){form.elements.keyword.value=word;setDirty();}else location.hash='library';
   }
   document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.hasAttribute('data-hub-close'))b.closest('dialog').close();if(b.dataset.hubDetail)detail(b.dataset.kind||'works',b.dataset.hubDetail);if(b.dataset.hubUse)useKeyword(b.dataset.hubUse);if(b.dataset.hubMonitorOne)A.runInline($('#hubDetailQuote'),{source:'monitor',aweme_id:b.dataset.hubMonitorOne});});
-  async function automationLabel(){$('#hubAutomation').textContent='监测计划';$('#hubAutomation').title='AI 方向搜索、重点作品追踪与请求上限';}
+  async function automationLabel(){
+    const btn=$('#hubAutomation');if(!btn)return;
+    btn.title='AI 方向搜索、重点作品追踪与请求上限';
+    try{
+      const s=await api('/api/discovery/radar/summary');
+      const on=!!s.enabled;
+      btn.innerHTML=`<span class="radar-dot ${on?'is-active':'is-paused'}" aria-hidden="true"></span>监测计划 · ${on?'自动中':'已暂停'}`;
+      btn.title=on&&s.next_at?`AI 雷达自动巡检运行中（下次 ${G.timestamp(s.next_at,true)}），今日已用 ${s.today_calls}/${s.daily_calls}`:`AI 雷达自动巡检已暂停，今日已用 ${s.today_calls}/${s.daily_calls}`;
+    }catch{btn.textContent='监测计划';}
+  }
+  window.addEventListener('gc-radar-settings-saved',()=>automationLabel());
   $('#hubAutomation').onclick=()=>window.IpRadar.settings();
   $('#hubEnrich').onclick=()=>window.IpRadar.enrich([...selected]);
   $('#hubTable').addEventListener('click',e=>{const b=e.target.closest('[data-hub-sort]');if(b){const key=b.dataset.hubSort;applied={...applied,sort:key,direction:applied.sort===key&&applied.direction!=='asc'?'asc':'desc'};form.elements.sort.value=key;page=0;load();}});
